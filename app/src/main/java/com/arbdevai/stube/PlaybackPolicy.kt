@@ -112,6 +112,57 @@ object PlaybackPolicy {
         }
     }
 
+    // R2 roxmax: buffering pendek berulang juga bukti jaringan
+    // tidak sanggup. Akumulasi total dalam jendela geser 60 dtk;
+    // segmen di luar jendela tidak dihitung (bukti lama basi).
+    const val AUTO_BUFFERING_WINDOW_MS = 60_000L
+
+    fun accumulatedBufferingMs(
+        segments: List<Pair<Long, Long>>,
+        ongoingSinceMs: Long,
+        nowMs: Long
+    ): Long {
+        val windowStart = nowMs - AUTO_BUFFERING_WINDOW_MS
+        var total = 0L
+        for ((start, end) in segments) {
+            val s = maxOf(start, windowStart)
+            if (end > s) total += end - s
+        }
+        if (ongoingSinceMs > 0L) {
+            total += nowMs - maxOf(ongoingSinceMs, windowStart)
+        }
+        return total.coerceAtLeast(0L)
+    }
+
+    // Cap sesi jaringan (keputusan desain R1): cap yang terbukti
+    // sanggup tidak dibuang total tiap video (video berikut 720p
+    // buffering 10 dtk lagi), tapi meluruh naik satu tingkat per
+    // 3 menit sejak diterapkan; 720 adalah anak tangga cap
+    // terakhir, satu tingkat di atasnya cap habis (0 = tanpa
+    // batas). Manual tidak pernah memakai cap ini.
+    const val AUTO_SESSION_CAP_DECAY_MS = 180_000L
+
+    fun decayedSessionCap(capHeight: Int, ageMs: Long): Int {
+        if (capHeight <= 0) return 0
+        val rungs = listOf(240, 360, 480, 720)
+        var idx = rungs.indexOfFirst { capHeight <= it }
+        if (idx < 0) return 0
+        idx += (ageMs.coerceAtLeast(0L) /
+            AUTO_SESSION_CAP_DECAY_MS).toInt()
+        if (idx >= rungs.size) return 0
+        return rungs[idx]
+    }
+
+    fun effectiveAutoCap(
+        preferredHeight: Int,
+        sessionCapHeight: Int
+    ): Int =
+        if (sessionCapHeight in 1 until preferredHeight) {
+            sessionCapHeight
+        } else {
+            preferredHeight
+        }
+
     fun shouldStopOnTaskRemoved(
         playWhenReady: Boolean,
         mediaItemCount: Int
