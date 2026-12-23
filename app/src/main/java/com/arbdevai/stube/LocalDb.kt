@@ -748,6 +748,7 @@ object LocalDb {
             ).use { cursor ->
                 while (cursor.moveToNext()) {
                     result.add(cursorToRecord(cursor))
+                }
             }
             result
         } catch (e: Exception) {
