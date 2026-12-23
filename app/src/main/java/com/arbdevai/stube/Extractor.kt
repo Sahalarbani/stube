@@ -58,7 +58,11 @@ data class ResolvedVideo(
     val bestAudioUrl: String? = null,
     // DASH tahap 1: metadata adaptif tersimpan, BELUM dipakai
     // memutar. null = ditolak, alasan ter-log STubeDash.
-    val adaptive: AdaptiveMetadata? = null
+    val adaptive: AdaptiveMetadata? = null,
+    // Related dari StreamInfo yang SAMA dengan resolve ini:
+    // antrean Berikutnya tidak fetch StreamInfo kedua untuk
+    // URL yang sama (akar related lambat, v0.9.9).
+    val relatedItems: List<VideoItem> = emptyList()
 )
 
 /**
@@ -187,14 +191,17 @@ object ExtractorRepo {
      * Video terkait dari satu video (relatedItems StreamInfo).
      * Bahan kandidat Beranda personal: yang mirip tontonan user.
      */
-    suspend fun related(url: String): List<VideoItem> =
-        withContext(Dispatchers.IO) {
+    suspend fun related(url: String): List<VideoItem> {
+        RelatedCache.get(url)?.let { return it }
+        return withContext(Dispatchers.IO) {
             ensureInit()
             val info = StreamInfo.getInfo(ServiceList.YouTube, url)
             info.relatedItems
                 .filterIsInstance<StreamInfoItem>()
                 .map { it.toItem() }
+                .also { RelatedCache.put(url, it) }
         }
+    }
 
     suspend fun resolve(url: String): ResolvedVideo = withContext(Dispatchers.IO) {
         ensureInit()
@@ -263,7 +270,11 @@ object ExtractorRepo {
             progressiveQualities = progressiveByHeight.values
                 .sortedByDescending { it.height },
             bestAudioUrl = bestAudio?.content,
-            adaptive = adaptive
+            adaptive = adaptive,
+            relatedItems = info.relatedItems
+                .filterIsInstance<StreamInfoItem>()
+                .map { it.toItem() }
+                .also { RelatedCache.put(url, it) }
         )
     }
 }
