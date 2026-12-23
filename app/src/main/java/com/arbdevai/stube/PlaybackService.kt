@@ -29,11 +29,13 @@ import androidx.media3.session.SessionCommand
 import androidx.media3.session.SessionResult
 import com.google.common.util.concurrent.Futures
 import com.google.common.util.concurrent.ListenableFuture
+import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.cancel
+import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
 
 /**
@@ -137,6 +139,20 @@ class PlaybackService : MediaSessionService() {
     private var retryRunnable: Runnable? = null
     private var prefetchCheckRunnable: Runnable? = null
     private var queuePlayer: QueuePlayer? = null
+    // Tangga resolver anti-403 (ResolverPolicy): percobaan untuk
+    // video sekarang, direset saat READY/ganti video/stop/retry
+    // manual. recoveryGeneration membatalkan pemulihan basi
+    // (next/stop/ganti video di tengah re-resolve).
+    private var resolveAttempts = 0
+    private var recoveryJob: Job? = null
+    private var recoveryGeneration = 0
+    private var lastRejectedHttp: Int? = null
+    private var currentQualityHeight = 0
+    private var applyingRecovery = false
+    // Posisi tujuan item (resume) sebagai cadangan pemulihan:
+    // 403 awal sebelum resume diterapkan membuat
+    // currentPosition nol, posisi user tidak boleh hilang.
+    private var intendedPositionMs = 0L
 
     /**
      * Putaran yang menunggu bukti STATE_READY sebelum dicatat ke
@@ -206,6 +222,37 @@ class PlaybackService : MediaSessionService() {
         override fun seekToPreviousMediaItem() = playPrevious()
 
         override fun stop() = stopPlayback()
+
+        // Coba lagi sesudah error final stream ditolak:
+        // prepare() dari controller dicegat di sini dan masuk
+        // tangga re-resolve segar dengan jatah direset, BUKAN
+        // prepare ulang URL 403 yang sama. Tanpa cegatan ini
+        // prepare mengubah state dari IDLE ke BUFFERING sebelum
+        // onPlayWhenReadyChanged sempat mengenali retry manual.
+        override fun prepare() {
+            val player = exo
+            // Item baru dari UI (URL beda dari antrean) bukan
+            // retry: prepare-nya diteruskan apa adanya.
+            val itemUrl = player?.currentMediaItem
+                ?.mediaMetadata?.extras
+                ?.getString(MediaItems.EXTRA_PAGE_URL)
+            if (player != null && finalError != null &&
+                lastRejectedHttp != null && queue.current != null &&
+                itemUrl == queue.current?.url && !stopping
+            ) {
+                errorRetries = 0
+                resolveAttempts = 0
+                finalError = null
+                Log.i(
+                    "STubeResolver",
+                    "Coba lagi manual, tangga dari awal " +
+                        "http=$lastRejectedHttp"
+                )
+                startRecovery(player)
+            } else {
+                super.prepare()
+            }
+        }
 
         override fun hasNextMediaItem(): Boolean = queue.hasNext
         override fun hasPreviousMediaItem(): Boolean =
@@ -338,6 +385,17 @@ class PlaybackService : MediaSessionService() {
             override fun onPlaybackStateChanged(playbackState: Int) {
                 if (playbackState == Player.STATE_READY) {
                     errorRetries = 0
+                    // Stream terbukti jalan: jatah tangga resolver
+                    // penuh lagi untuk penolakan berikutnya.
+                    if (resolveAttempts > 0) {
+                        Log.i(
+                            "STubeResolver",
+                            "pulih sesudah $resolveAttempts langkah"
+                        )
+                    }
+                    resolveAttempts = 0
+                    lastRejectedHttp = null
+                    applyingRecovery = false
                     cancelRetry()
                     // Baru sekarang putaran dicatat: stream yang
                     // 403/gagal tidak pernah READY dan tidak
@@ -395,11 +453,22 @@ class PlaybackService : MediaSessionService() {
                 playWhenReady: Boolean,
                 reason: Int
             ) {
-                if (!playWhenReady && retryPending) {
-                    // Pause membatalkan retry yang menunggu:
-                    // jangan bangkitkan pemutaran yang user
-                    // hentikan. Error jadi final yang jujur.
+                if (!playWhenReady &&
+                    (retryPending || recoveryJob?.isActive == true)
+                ) {
+                    // Pause membatalkan retry/pemulihan yang
+                    // menunggu: jangan bangkitkan pemutaran yang
+                    // user hentikan. Error jadi final yang jujur.
                     cancelRetry()
+                    recoveryGeneration++
+                    recoveryJob?.cancel()
+                    recoveryJob = null
+                    retryPending = false
+                    applyingRecovery = false
+                    Log.i(
+                        "STubeResolver",
+                        "pemulihan dibatalkan oleh pause"
+                    )
                     if (finalError == null) {
                         finalError = "Pemutaran gagal, " +
                             "percobaan ulang dibatalkan."
@@ -415,15 +484,30 @@ class PlaybackService : MediaSessionService() {
                     player.mediaItemCount > 0 && !stopping
                 ) {
                     // Retry manual user (play/prepare sesudah
-                    // error final): jatah retry direset.
+                    // error final): jatah direset. Stream yang
+                    // ditolak TIDAK di-prepare ulang dengan URL
+                    // basi yang sama — tangga resolver mulai dari
+                    // re-resolve segar.
                     errorRetries = 0
                     finalError = null
                     publishSessionExtras()
-                    player.prepare()
-                    Log.i(
-                        "STubePlayback",
-                        "retry manual, jatah direset"
-                    )
+                    if (lastRejectedHttp != null &&
+                        queue.current != null
+                    ) {
+                        resolveAttempts = 0
+                        Log.i(
+                            "STubeResolver",
+                            "retry manual, tangga dari awal " +
+                                "http=$lastRejectedHttp"
+                        )
+                        startRecovery(player)
+                    } else {
+                        player.prepare()
+                        Log.i(
+                            "STubePlayback",
+                            "retry manual, jatah direset"
+                        )
+                    }
                 }
             }
 
@@ -437,7 +521,16 @@ class PlaybackService : MediaSessionService() {
                 val entry = MediaItems.queueEntryOf(mediaItem)
                 val height = mediaItem.mediaMetadata.extras
                     ?.getInt(MediaItems.EXTRA_QUALITY_HEIGHT, 0) ?: 0
-                if (height > 0) preferredQualityHeight = height
+                currentQualityHeight = height
+                intendedPositionMs = mediaItem.mediaMetadata.extras
+                    ?.getLong(MediaItems.EXTRA_START_POSITION_MS, 0)
+                    ?: 0
+                // Kualitas langkah pemulihan (lebih rendah/audio)
+                // tidak boleh menimpa preferensi user.
+                if (height > 0 && !applyingRecovery) {
+                    preferredQualityHeight = height
+                }
+                applyingRecovery = false
                 if (queue.current?.url != entry.url &&
                     pendingRecord?.video?.url != entry.url
                 ) {
@@ -471,6 +564,13 @@ class PlaybackService : MediaSessionService() {
                     )
                 }
                 if (queue.current?.url != entry.url) {
+                    // Video benar-benar baru: jatah tangga penuh,
+                    // pemulihan video lama dibatalkan.
+                    resolveAttempts = 0
+                    lastRejectedHttp = null
+                    recoveryGeneration++
+                    recoveryJob?.cancel()
+                    recoveryJob = null
                     // Item baru dari UI (bukan transisi antrean
                     // service, yang sudah commit duluan):
                     // antrean lama tidak berlaku lagi, kecuali
@@ -512,6 +612,10 @@ class PlaybackService : MediaSessionService() {
                         "playWhenReady=${player.playWhenReady}"
                 )
                 if (stopping) return
+                // retryPending mati di error berikutnya (atau
+                // READY), bukan sesudah prepare pemulihan.
+                retryPending = false
+                applyingRecovery = false
                 if (error.errorCode ==
                     PlaybackException.ERROR_CODE_BEHIND_LIVE_WINDOW &&
                     behindLiveRecoveredUrl != queue.current?.url
@@ -525,6 +629,31 @@ class PlaybackService : MediaSessionService() {
                         "STubePlayback",
                         "behind live window, seek default"
                     )
+                    return
+                }
+                if (ResolverPolicy.isRejectedStream(httpStatus)) {
+                    // 403/404/410: URL basi/ditolak. Jangan ulang
+                    // URL sama, jangan mati total — tangga
+                    // re-resolve segar terbatas (ResolverPolicy).
+                    lastRejectedHttp = httpStatus
+                    if (ResolverPolicy.nextStep(
+                            resolveAttempts, player.playWhenReady
+                        ) != null && queue.current != null
+                    ) {
+                        startRecovery(player)
+                    } else {
+                        cancelRetry()
+                        finalError = "Stream ditolak/kedaluwarsa " +
+                            "(HTTP $httpStatus) dan pemulihan " +
+                            "gagal $resolveAttempts kali. " +
+                            "Coba lagi untuk memuat ulang."
+                        publishSessionExtras()
+                        Log.w(
+                            "STubeResolver",
+                            "tangga habis http=$httpStatus " +
+                                "attempts=$resolveAttempts"
+                        )
+                    }
                     return
                 }
                 if (PlaybackPolicy.shouldRetryError(
@@ -572,6 +701,141 @@ class PlaybackService : MediaSessionService() {
                 }
             }
         }
+
+    /**
+     * Satu langkah tangga resolver: re-resolve SEGAR video
+     * sekarang, pilih format sesuai langkah, putar dari posisi
+     * terakhir dengan preferensi kualitas user tetap utuh.
+     * Langkah yang formatnya tidak tersedia lanjut ke langkah
+     * berikutnya memakai hasil segar yang sama (tetap terhitung
+     * percobaan, anti-loop). Gagal re-resolve = error final
+     * jujur, bukan diam. Tiap langkah ter-log STubeResolver.
+     */
+    private fun startRecovery(player: ExoPlayer) {
+        val entry = queue.current ?: return
+        val generation = ++recoveryGeneration
+        val positionMs = player.currentPosition
+            .coerceAtLeast(0)
+            .takeIf { it > 0 } ?: intendedPositionMs
+        val failedHeight = currentQualityHeight
+        retryPending = true
+        finalError = null
+        publishSessionExtras()
+        recoveryJob?.cancel()
+        recoveryJob = scope.launch {
+            try {
+                var step = ResolverPolicy.nextStep(
+                    resolveAttempts, player.playWhenReady
+                )
+                var resolved: ResolvedVideo? = null
+                while (step != null) {
+                    // Jeda singkat antar re-resolve anti
+                    // rate-limit, membesar per langkah tapi
+                    // tidak terasa lambat.
+                    if (resolveAttempts > 0) {
+                        delay(
+                            (400L * resolveAttempts)
+                                .coerceAtMost(1_200L)
+                        )
+                    }
+                    resolveAttempts++
+                    Log.i(
+                        "STubeResolver",
+                        "langkah $resolveAttempts/" +
+                            "${ResolverPolicy.MAX_RESOLVE_ATTEMPTS} " +
+                            "$step http=$lastRejectedHttp " +
+                            "posisi=${positionMs}ms " +
+                            "gagal=${failedHeight}p " +
+                            "preferensi=${preferredQualityHeight}p"
+                    )
+                    val fresh = resolved
+                        ?: ExtractorRepo.resolve(entry.url)
+                            .also { resolved = it }
+                    if (generation != recoveryGeneration ||
+                        stopping || queue.current?.url != entry.url
+                    ) {
+                        Log.i(
+                            "STubeResolver",
+                            "pemulihan basi dibatalkan"
+                        )
+                        return@launch
+                    }
+                    val quality = ResolverPolicy.pickForStep(
+                        step, fresh, preferredQualityHeight,
+                        failedHeight
+                    )
+                    if (quality == null) {
+                        Log.i(
+                            "STubeResolver",
+                            "$step tidak tersedia, lanjut tangga"
+                        )
+                        step = ResolverPolicy.nextStep(
+                            resolveAttempts, player.playWhenReady
+                        )
+                        continue
+                    }
+                    // Pencatatan putaran: pendingRecord yang
+                    // belum READY tetap berlaku (video sama);
+                    // yang sudah tercatat tidak dicatat ulang.
+                    pendingRecord?.let {
+                        if (it.video.url == entry.url) {
+                            pendingRecord =
+                                it.copy(video = fresh)
+                        }
+                    }
+                    applyingRecovery = true
+                    player.setMediaItem(
+                        MediaItems.buildMediaItem(
+                            fresh, quality,
+                            pendingRecord?.source
+                                ?: PlaySource.MANUAL,
+                            pendingRecord?.sessionId ?: "",
+                            positionMs
+                        ),
+                        // Live: posisi default tepi siaran, bukan
+                        // posisi lama yang sudah lewat jendela.
+                        if (entry.isLive) C.TIME_UNSET
+                        else positionMs
+                    )
+                    player.prepare()
+                    // retryPending tetap menyala sampai READY
+                    // atau error berikutnya: UI jujur menampilkan
+                    // memuat selama stream pemulihan buffering.
+                    publishSessionExtras()
+                    Log.i(
+                        "STubeResolver",
+                        "$step diterapkan ${quality.label} " +
+                            "dari posisi ${positionMs}ms"
+                    )
+                    return@launch
+                }
+                retryPending = false
+                finalError = "Stream ditolak/kedaluwarsa (HTTP " +
+                    "$lastRejectedHttp) dan semua format " +
+                    "pemulihan tidak tersedia. Coba lagi."
+                publishSessionExtras()
+                Log.w(
+                    "STubeResolver",
+                    "tangga habis tanpa format tersedia"
+                )
+            } catch (e: CancellationException) {
+                throw e
+            } catch (e: Exception) {
+                if (generation != recoveryGeneration || stopping) {
+                    return@launch
+                }
+                retryPending = false
+                finalError = "Pemulihan stream gagal: " +
+                    (e.message ?: "sebab tidak diketahui") +
+                    ". Coba lagi."
+                publishSessionExtras()
+                Log.w(
+                    "STubeResolver",
+                    "re-resolve gagal: ${e.message}"
+                )
+            }
+        }
+    }
 
     /** Kode HTTP dari rantai cause error, null bila bukan HTTP. */
     private fun httpStatusOf(error: PlaybackException): Int? {
@@ -781,6 +1045,15 @@ class PlaybackService : MediaSessionService() {
         if (stopping) return
         val generation = ++transitionGeneration
         cancelRetry()
+        // Transisi antrean membatalkan pemulihan video lama dan
+        // memberi video baru jatah tangga penuh.
+        recoveryGeneration++
+        recoveryJob?.cancel()
+        recoveryJob = null
+        resolveAttempts = 0
+        lastRejectedHttp = null
+        applyingRecovery = false
+        intendedPositionMs = 0
         finalError = null
         publishSessionExtras()
         resolveJob?.cancel()
@@ -843,6 +1116,8 @@ class PlaybackService : MediaSessionService() {
                     "transisi antrean source=${source.key} " +
                         "upcoming=${queue.upcoming.size}"
                 )
+            } catch (e: CancellationException) {
+                throw e
             } catch (e: Exception) {
                 if (generation != transitionGeneration || stopping) {
                     return@launch
@@ -898,6 +1173,8 @@ class PlaybackService : MediaSessionService() {
                                 "prefetch berikutnya selesai"
                             )
                         }
+                    } catch (e: CancellationException) {
+                        throw e
                     } catch (e: Exception) {
                         Log.w(
                             "STubePlayback",
@@ -935,6 +1212,13 @@ class PlaybackService : MediaSessionService() {
         if (stopping) return
         stopping = true
         transitionGeneration++
+        recoveryGeneration++
+        recoveryJob?.cancel()
+        recoveryJob = null
+        resolveAttempts = 0
+        lastRejectedHttp = null
+        applyingRecovery = false
+        intendedPositionMs = 0
         cancelRetry()
         cancelPrefetchCheck()
         resolveJob?.cancel()

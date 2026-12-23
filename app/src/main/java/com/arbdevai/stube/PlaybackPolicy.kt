@@ -18,8 +18,8 @@ object PlaybackPolicy {
      * jaringan sesaat. URL stream kedaluwarsa/ditolak (HTTP
      * 403/404/410, ERROR_CODE_IO_BAD_HTTP_STATUS) TIDAK diulang
      * dengan URL yang sama — mengulang hanya membakar data dan
-     * baterai; pemulihan yang benar adalah re-resolve (Bagian 3
-     * resolver anti-403), sampai itu ada error tampil jujur.
+     * baterai; pemulihannya tangga re-resolve segar terbatas di
+     * ResolverPolicy/PlaybackService.startRecovery.
      * HTTP 408/429/5xx adalah transient sisi server, boleh retry.
      */
     fun isTransientError(errorCode: Int, httpStatus: Int?): Boolean =

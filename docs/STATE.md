@@ -527,3 +527,50 @@
   Berikutnya, satu search bar, gear Pengaturan/Cek update
   belum terbukti di HP. Rilis v0.9.1 lama dipertahankan untuk
   rollback manual. Resolver anti-403 tetap antre sesudah ini.
+- v0.9.3 Bagian 3 resolver anti-403 LOKAL 2026-12-23, BELUM
+  PUSH (gerbang review roxmax sebelum push). Stream ditolak
+  HTTP 403/404/410 tidak lagi mati total dan tidak diulang
+  dengan URL basi: tangga terbatas maks 4 langkah per video
+  (ResolverPolicy murni + unit test): re-resolve segar kualitas
+  preferensi -> segar kualitas di bawah yang gagal -> segar
+  progressive video+audio menyatu -> segar audio-only. Posisi
+  putar dipertahankan (live = tepi siaran), preferensi kualitas
+  user tidak ditimpa langkah pemulihan, jatah reset saat
+  READY/ganti video/stop/retry manual; retry manual sesudah
+  error final penolakan mulai tangga dari re-resolve segar,
+  bukan prepare URL basi. Pause membatalkan pemulihan, next/
+  stop/ganti video membatalkan pemulihan basi (generasi).
+  Extractor mengekspos progressiveQualities + bestAudioUrl
+  terpisah. Log STubeResolver tiap langkah/hasil/gagal.
+  PoToken: TIDAK ada API/dependensi PoToken di code STube dan
+  permukaan NewPipeExtractor v0.27.2 yang dipakai (StreamInfo)
+  tidak memberi token; tidak diklaim didukung — tangga format
+  adalah pemulihan yang terbukti bisa dibangun dari extractor
+  yang ada. Audit diam playback: CancellationException tidak
+  lagi tertelan catch Exception di PlaybackService (recovery/
+  transisi antrean/prefetch); prefetch gagal tetap ter-log dan
+  resolve saat play menampilkan error jujur. Error final +
+  tombol Coba lagi player yang sudah ada dipakai. Verifikasi
+  lokal: validator sintaks 23 file lulus (2 advisory lama
+  collectAsState); unit test ResolverPolicyTest 5 test BELUM
+  jalan lokal (tidak ada kotlinc/Gradle hijau lokal) — wajib
+  branch CI sesudah vonis roxmax. Firebase wishlist ditunda,
+  logo/glass netral tidak disentuh.
+- v0.9.3 ronde review roxmax 2026-12-23: vonis lolos branch CI
+  sesudah konfirmasi code. Cacat ditemukan+diperbaiki: tombol
+  Coba lagi controller prepare() dulu mengubah state IDLE ->
+  BUFFERING sehingga deteksi retry manual service tidak pernah
+  jalan dan URL 403 lama di-prepare ulang; sekarang
+  QueuePlayer.prepare() mencegat error final penolakan (item
+  sama) masuk startRecovery jatah direset. applyingRecovery
+  kini reset di READY/error/pause/stop/transisi antrean, bukan
+  hanya transisi item. Baris mati playWhenReady dihapus,
+  retryPending mati saat READY/error berikutnya, jeda antar
+  re-resolve 400ms x langkah maks 1,2 dtk. Posisi pemulihan
+  cadangan dari EXTRA_START_POSITION_MS (resume) bila
+  currentPosition nol. Audio-only tampil "Audio" di UI
+  (qualityOf + transisi URL sama memperbarui kualitas).
+  ResolverPolicy dirampingkan (jatah = jumlah Step).
+  Keputusan user: tanpa flow tes panjang; branch CI hijau ->
+  langsung rilis main sebagai versi terbaru jaga-jaga in-app
+  update. Phone-proof dicatat BELUM.

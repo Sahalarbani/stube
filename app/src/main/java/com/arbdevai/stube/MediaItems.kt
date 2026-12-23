@@ -27,6 +27,7 @@ object MediaItems {
     const val EXTRA_DURATION_SEC = "stube_duration_sec"
     const val EXTRA_QUALITY_HEIGHT = "stube_quality_height"
     const val EXTRA_QUALITY_LABEL = "stube_quality_label"
+    const val EXTRA_START_POSITION_MS = "stube_start_position_ms"
 
     // Session extras service -> semua controller: keadaan yang
     // tidak bisa dibaca dari Player standar (error final vs
@@ -54,7 +55,8 @@ object MediaItems {
         video: ResolvedVideo,
         quality: QualityOption,
         source: PlaySource = PlaySource.MANUAL,
-        sessionId: String = ""
+        sessionId: String = "",
+        startPositionMs: Long = 0
     ): MediaItem {
         val extras = Bundle().apply {
             quality.audioUrl?.let { putString(EXTRA_AUDIO_URL, it) }
@@ -71,6 +73,7 @@ object MediaItems {
             putString(EXTRA_SESSION_ID, sessionId)
             putInt(EXTRA_QUALITY_HEIGHT, quality.height)
             putString(EXTRA_QUALITY_LABEL, quality.label)
+            putLong(EXTRA_START_POSITION_MS, startPositionMs)
         }
         val metadata = MediaMetadata.Builder()
             .setTitle(video.title)
