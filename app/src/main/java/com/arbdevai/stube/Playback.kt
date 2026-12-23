@@ -36,7 +36,9 @@ data class PlayerUiState(
     val url: String = "",
     val viewCount: Long = 0,
     val isLive: Boolean = false,
-    val uploaderAvatar: String? = null
+    val uploaderAvatar: String? = null,
+    val ended: Boolean = false,
+    val playbackSpeed: Float = 1f
 )
 
 /**
@@ -64,7 +66,13 @@ object PlayerController {
                 _state.value = _state.value.copy(
                     buffering = playbackState == Player.STATE_BUFFERING,
                     durationMs = knownDurationMs(created),
-                    isLive = _state.value.isLive || created.isCurrentMediaItemLive
+                    isLive = _state.value.isLive || created.isCurrentMediaItemLive,
+                    ended = playbackState == Player.STATE_ENDED,
+                    error = if (playbackState == Player.STATE_READY) {
+                        null
+                    } else {
+                        _state.value.error
+                    }
                 )
             }
 
@@ -112,12 +120,14 @@ object PlayerController {
             url = video.url,
             viewCount = video.viewCount,
             isLive = video.isLive,
-            uploaderAvatar = video.uploaderAvatar
+            uploaderAvatar = video.uploaderAvatar,
+            playbackSpeed = _state.value.playbackSpeed
         )
         context.startService(Intent(context, PlaybackService::class.java))
         val exo = ensurePlayer(context)
         exo.setMediaSource(buildSource(video, quality))
         exo.prepare()
+        exo.setPlaybackSpeed(_state.value.playbackSpeed)
         exo.playWhenReady = true
     }
 
@@ -169,7 +179,32 @@ object PlayerController {
 
     fun togglePlayPause() {
         val exo = player ?: return
-        if (exo.isPlaying) exo.pause() else exo.play()
+        if (_state.value.ended) {
+            replay()
+        } else if (exo.isPlaying) {
+            exo.pause()
+        } else {
+            exo.play()
+        }
+    }
+
+    fun replay() {
+        val exo = player ?: return
+        exo.seekTo(0)
+        exo.playWhenReady = true
+        _state.value = _state.value.copy(ended = false, error = null)
+    }
+
+    fun retry() {
+        val exo = player ?: return
+        _state.value = _state.value.copy(error = null, buffering = true)
+        exo.prepare()
+        exo.playWhenReady = true
+    }
+
+    fun setPlaybackSpeed(speed: Float) {
+        player?.setPlaybackSpeed(speed)
+        _state.value = _state.value.copy(playbackSpeed = speed)
     }
 
     fun seekBy(deltaMs: Long) {
@@ -178,10 +213,17 @@ object PlayerController {
         if (duration <= 0) return
         val target = (exo.currentPosition + deltaMs).coerceIn(0, duration)
         exo.seekTo(target)
+        if (target < duration) {
+            _state.value = _state.value.copy(ended = false)
+        }
     }
 
     fun seekTo(positionMs: Long) {
         player?.seekTo(positionMs)
+        val duration = _state.value.durationMs
+        if (duration <= 0 || positionMs < duration) {
+            _state.value = _state.value.copy(ended = false)
+        }
     }
 
     fun refreshPosition() {

@@ -19,6 +19,8 @@ import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.gestures.detectDragGestures
+import androidx.compose.foundation.gestures.detectHorizontalDragGestures
+import androidx.compose.foundation.gestures.detectVerticalDragGestures
 import androidx.compose.foundation.gestures.detectTapGestures
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
@@ -41,6 +43,8 @@ import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.statusBarsPadding
 import androidx.compose.foundation.layout.width
+import androidx.compose.foundation.layout.wrapContentWidth
+import androidx.compose.foundation.layout.offset
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.rememberLazyListState
 import androidx.compose.foundation.lazy.LazyRow
@@ -59,9 +63,10 @@ import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.Icon
 import androidx.compose.material3.LinearProgressIndicator
 import androidx.compose.material3.IconButton
+import androidx.compose.material3.ExperimentalMaterial3Api
 import androidx.compose.material3.MaterialTheme
-import androidx.compose.material3.Slider
-import androidx.compose.material3.SliderDefaults
+import androidx.compose.material3.ModalBottomSheet
+import androidx.compose.material3.rememberModalBottomSheetState
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.material3.darkColorScheme
@@ -80,10 +85,13 @@ import androidx.lifecycle.LifecycleOwner
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.SolidColor
 import androidx.compose.ui.graphics.asImageBitmap
+import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.input.pointer.pointerInput
+import androidx.compose.ui.layout.onSizeChanged
 import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.focus.onFocusChanged
 import androidx.compose.ui.platform.LocalContext
@@ -222,6 +230,23 @@ fun STubeApp() {
     var loading by remember { mutableStateOf(true) }
     var error by remember { mutableStateOf<String?>(null) }
     var opening by remember { mutableStateOf(false) }
+    // Antrean Berikutnya: daftar yang sedang dilihat user saat video
+    // dibuka. Dari tab web antreannya daftar native terakhir, video
+    // web jadi kepala antrean agar next tetap jalan.
+    var queue by remember { mutableStateOf<List<VideoItem>>(emptyList()) }
+    var queueIndex by remember { mutableStateOf(-1) }
+    var autoplay by remember {
+        mutableStateOf(
+            context.getSharedPreferences("stube_player", Context.MODE_PRIVATE)
+                .getBoolean("autoplay", true)
+        )
+    }
+    var prefetched by remember {
+        mutableStateOf<Pair<String, ResolvedVideo>?>(null)
+    }
+    var prefetchError by remember { mutableStateOf<String?>(null) }
+    var handledEndedUrl by remember { mutableStateOf<String?>(null) }
+    var openError by remember { mutableStateOf<String?>(null) }
     var update by remember { mutableStateOf<UpdateUiState?>(null) }
     var updateJob by remember { mutableStateOf<Job?>(null) }
     var fullscreen by remember { mutableStateOf(false) }
@@ -248,34 +273,71 @@ fun STubeApp() {
         }
     }
 
-    fun open(video: VideoItem) {
+    fun open(
+        video: VideoItem,
+        newQueue: List<VideoItem>? = null,
+        newIndex: Int = -1
+    ) {
         if (opening) return
+        if (newQueue != null) {
+            queue = newQueue
+            queueIndex = newIndex
+        }
         opening = true
         scope.launch {
             try {
-                val resolved = ExtractorRepo.resolve(video.url)
+                val cached = prefetched?.takeIf { it.first == video.url }
+                val resolved = cached?.second
+                    ?: ExtractorRepo.resolve(video.url)
+                if (cached != null) prefetched = null
+                prefetchError = null
+                openError = null
+                handledEndedUrl = null
                 PlayerController.play(context, resolved)
             } catch (e: Exception) {
-                error = "Gagal membuka video: ${e.message}"
+                // Gagal saat player expanded (mis. autoplay berikutnya)
+                // harus terlihat di player, bukan tenggelam di Beranda.
+                if (PlayerController.state.value.mode ==
+                    PlayerMode.EXPANDED
+                ) {
+                    openError = "Gagal membuka video berikutnya: " +
+                        (e.message ?: "sebab tidak diketahui")
+                } else {
+                    error = "Gagal membuka video: ${e.message}"
+                }
             } finally {
                 opening = false
             }
         }
     }
 
+    fun openFromList(video: VideoItem) {
+        val index = videos.indexOfFirst { it.url == video.url }
+        open(video, videos, index)
+    }
+
+    fun playNext() {
+        val next = queue.getOrNull(queueIndex + 1) ?: return
+        open(next, queue, queueIndex + 1)
+    }
+
+    fun playPrevious() {
+        val previous = queue.getOrNull(queueIndex - 1) ?: return
+        open(previous, queue, queueIndex - 1)
+    }
+
     // Cegatan watch dari feed WebView: video ID dilempar ke jalur
     // native yang sama dengan tap kartu beranda.
     fun openVideoId(videoId: String) {
-        open(
-            VideoItem(
-                url = "https://www.youtube.com/watch?v=$videoId",
-                title = "",
-                uploader = "",
-                durationSec = 0,
-                viewCount = 0,
-                thumbnail = null
-            )
+        val current = VideoItem(
+            url = "https://www.youtube.com/watch?v=$videoId",
+            title = "",
+            uploader = "",
+            durationSec = 0,
+            viewCount = 0,
+            thumbnail = null
         )
+        open(current, listOf(current) + videos.filter { it.url != current.url }, 0)
     }
 
     fun submitSearch(raw: String = query) {
@@ -387,6 +449,48 @@ fun STubeApp() {
         while (playerState.mode != PlayerMode.NONE) {
             PlayerController.refreshPosition()
             delay(500)
+        }
+    }
+
+    // Video habis: lanjut antrean bila autoplay nyala. Guard URL
+    // mencegah pemicu dobel selama state ended belum berganti.
+    LaunchedEffect(playerState.ended, playerState.url, autoplay) {
+        if (playerState.ended && autoplay &&
+            handledEndedUrl != playerState.url &&
+            queueIndex + 1 < queue.size
+        ) {
+            handledEndedUrl = playerState.url
+            playNext()
+        }
+    }
+
+    // Prefetch resolve video berikutnya saat sisa <= 30 detik agar
+    // lanjut autoplay tidak menunggu ekstraksi. Loop membaca state
+    // terbaru tanpa me-restart resolve tiap refresh posisi. Gagal
+    // prefetch hanya dicatat; open() mencoba lagi + tampilkan sebab.
+    val latestPlayerState by rememberUpdatedState(playerState)
+    val latestQueue by rememberUpdatedState(queue)
+    val latestQueueIndex by rememberUpdatedState(queueIndex)
+    LaunchedEffect(playerState.url, autoplay) {
+        if (!autoplay) return@LaunchedEffect
+        while (true) {
+            val current = latestPlayerState
+            val next = latestQueue.getOrNull(latestQueueIndex + 1)
+            val remaining = current.durationMs - current.positionMs
+            if (next != null && !current.isLive &&
+                current.durationMs > 0 && remaining in 1..30_000 &&
+                prefetched?.first != next.url
+            ) {
+                try {
+                    prefetched = next.url to ExtractorRepo.resolve(next.url)
+                    prefetchError = null
+                } catch (e: Exception) {
+                    prefetchError = e.message
+                }
+                break
+            }
+            if (current.mode == PlayerMode.NONE || current.ended) break
+            delay(2_000)
         }
     }
 
@@ -645,7 +749,7 @@ fun STubeApp() {
                         verticalArrangement = Arrangement.spacedBy(Tokens.SpaceMd)
                     ) {
                         items(videos, key = { it.url }) { video ->
-                            VideoCard(video) { open(video) }
+                            VideoCard(video) { openFromList(video) }
                         }
                         item { Spacer(Modifier.height(Tokens.BottomClearance)) }
                     }
@@ -689,8 +793,24 @@ fun STubeApp() {
             ExpandedPlayer(
                 state = playerState,
                 fullscreen = fullscreen,
-                upNext = videos.filter { it.url != playerState.url },
-                onOpenNext = { open(it) },
+                upNext = queue.drop(queueIndex + 1),
+                autoplay = autoplay,
+                hasNext = queueIndex + 1 < queue.size,
+                hasPrevious = queueIndex > 0,
+                onOpenNext = { video ->
+                    val index = queue.indexOfFirst { it.url == video.url }
+                    open(video, queue, index)
+                },
+                onNext = { playNext() },
+                onPrevious = { playPrevious() },
+                openError = openError,
+                onDismissOpenError = { openError = null },
+                onToggleAutoplay = {
+                    autoplay = !autoplay
+                    context.getSharedPreferences(
+                        "stube_player", Context.MODE_PRIVATE
+                    ).edit().putBoolean("autoplay", autoplay).apply()
+                },
                 onToggleFullscreen = {
                     fullscreen = !fullscreen
                     (context as? Activity)?.requestedOrientation =
@@ -1267,22 +1387,66 @@ fun ActionPill(
     }
 }
 
+@OptIn(ExperimentalMaterial3Api::class)
 @Composable
 fun ExpandedPlayer(
     state: PlayerUiState,
     fullscreen: Boolean,
     upNext: List<VideoItem>,
+    autoplay: Boolean,
+    hasNext: Boolean,
+    hasPrevious: Boolean,
     onOpenNext: (VideoItem) -> Unit,
+    onNext: () -> Unit,
+    onPrevious: () -> Unit,
+    openError: String?,
+    onDismissOpenError: () -> Unit,
+    onToggleAutoplay: () -> Unit,
     onToggleFullscreen: () -> Unit,
     onMinimize: () -> Unit,
     onBackground: () -> Unit
 ) {
     val context = LocalContext.current
+    val density = LocalDensity.current
     var showControls by remember { mutableStateOf(true) }
-    var showQuality by remember { mutableStateOf(false) }
-    // Posisi saat slider digeser: jangan ditimpa refresh berkala dan
-    // jangan seek berkali-kali; seek sekali saat jari dilepas.
+    var showSettings by remember { mutableStateOf(false) }
+    // Posisi saat seek bar digeser: pratinjau waktu tampil, seek
+    // sekali saat jari dilepas.
     var scrubFraction by remember { mutableStateOf<Float?>(null) }
+    // Indikator double-tap: -1 kiri, +1 kanan, 0 tidak tampil.
+    var seekIndicator by remember { mutableStateOf(0) }
+    var dragDownPx by remember { mutableStateOf(0f) }
+
+    // Kontrol hilang sendiri saat memutar; tetap tampil saat
+    // pause/buffering/error/ended/scrub agar user tidak kehilangan
+    // tombol yang sedang dibutuhkan.
+    LaunchedEffect(
+        showControls, state.isPlaying, state.buffering,
+        state.error, state.ended, scrubFraction
+    ) {
+        if (showControls && state.isPlaying && !state.buffering &&
+            state.error == null && !state.ended && scrubFraction == null
+        ) {
+            delay(3_000)
+            showControls = false
+        }
+    }
+    LaunchedEffect(seekIndicator) {
+        if (seekIndicator != 0) {
+            delay(600)
+            seekIndicator = 0
+        }
+    }
+    // Video baru: kontrol tampil lagi.
+    LaunchedEffect(state.url) { showControls = true }
+
+    val fraction = if (state.durationMs > 0) {
+        scrubFraction ?: (state.positionMs.toFloat() / state.durationMs)
+            .coerceIn(0f, 1f)
+    } else {
+        0f
+    }
+    val shownPositionMs = (fraction * state.durationMs).toLong()
 
     Column(
         modifier = Modifier
@@ -1312,95 +1476,352 @@ fun ExpandedPlayer(
                             .background(Color.Black)
                     }
                 )
+                .graphicsLayer {
+                    translationY = dragDownPx.coerceAtLeast(0f)
+                    alpha = 1f - (dragDownPx / 600f).coerceIn(0f, 0.4f)
+                }
                 .pointerInput(Unit) {
                     detectTapGestures(
                         onTap = { showControls = !showControls },
                         onDoubleTap = { offset ->
                             if (offset.x < size.width / 2) {
                                 PlayerController.seekBy(-10_000)
+                                seekIndicator = -1
                             } else {
                                 PlayerController.seekBy(10_000)
+                                seekIndicator = 1
                             }
+                            showControls = true
                         }
                     )
                 }
+                .pointerInput(fullscreen) {
+                    if (!fullscreen) {
+                        detectVerticalDragGestures(
+                            onDragEnd = {
+                                if (dragDownPx > with(density) {
+                                        Tokens.SwipeDownThreshold.toPx()
+                                    }
+                                ) {
+                                    onMinimize()
+                                }
+                                dragDownPx = 0f
+                            },
+                            onDragCancel = { dragDownPx = 0f }
+                        ) { change, dragAmount ->
+                            if (dragAmount > 0 || dragDownPx > 0) {
+                                change.consume()
+                                dragDownPx =
+                                    (dragDownPx + dragAmount).coerceAtLeast(0f)
+                            }
+                        }
+                    }
+                }
         ) {
             PlayerSurface(Modifier.fillMaxSize())
-            if (state.isLive) {
-                LiveBadge(
-                    Modifier
-                        .align(Alignment.TopStart)
-                        .padding(Tokens.SpaceMd)
-                )
+
+            if (seekIndicator != 0) {
+                Box(
+                    modifier = Modifier
+                        .align(
+                            if (seekIndicator < 0) {
+                                Alignment.CenterStart
+                            } else {
+                                Alignment.CenterEnd
+                            }
+                        )
+                        .padding(Tokens.SpaceXl)
+                        .clip(CircleShape)
+                        .background(Tokens.ControlScrim)
+                        .padding(
+                            horizontal = Tokens.SpaceMd,
+                            vertical = Tokens.SpaceSm
+                        )
+                ) {
+                    Text(
+                        if (seekIndicator < 0) "-10 dtk" else "+10 dtk",
+                        color = Color.White,
+                        fontSize = Tokens.TextMeta,
+                        fontWeight = FontWeight.Bold
+                    )
+                }
             }
-            if (state.buffering) {
+
+            if (state.buffering && state.error == null) {
                 CircularProgressIndicator(
                     modifier = Modifier.align(Alignment.Center),
                     color = Tokens.Accent
                 )
             }
-            if (showControls) {
-                if (!fullscreen) {
-                    IconButton(
-                        onClick = onMinimize,
-                        modifier = Modifier
-                            .align(Alignment.TopStart)
-                            .padding(Tokens.SpaceSm)
-                            .clip(CircleShape)
-                            .background(Tokens.ControlScrim)
-                    ) {
-                        Icon(
-                            painterResource(R.drawable.ic_chevron_down),
-                            contentDescription = "Kecilkan jadi miniplayer",
-                            tint = Color.White,
-                            modifier = Modifier.size(Tokens.IconSize)
-                        )
-                    }
-                }
-                IconButton(
-                    onClick = { PlayerController.togglePlayPause() },
+
+            if (showControls || state.error != null || state.ended) {
+                // Gradasi atas/bawah agar ikon terbaca di video terang.
+                Box(
                     modifier = Modifier
-                        .align(Alignment.Center)
-                        .size(Tokens.PlayButtonSize)
-                        .clip(CircleShape)
-                        .background(Tokens.ControlScrim)
-                ) {
-                    if (state.isPlaying) {
-                        Icon(
-                            painterResource(R.drawable.ic_pause),
-                            contentDescription = "Jeda",
-                            tint = Color.White,
-                            modifier = Modifier.size(Tokens.PlayIconSize)
+                        .fillMaxSize()
+                        .background(
+                            Brush.verticalGradient(
+                                listOf(
+                                    Color.Black.copy(alpha = 0.45f),
+                                    Color.Transparent,
+                                    Color.Transparent,
+                                    Color.Black.copy(alpha = 0.55f)
+                                )
+                            )
                         )
-                    } else {
-                        Icon(
-                            Icons.Filled.PlayArrow,
-                            contentDescription = "Putar",
-                            tint = Color.White,
-                            modifier = Modifier.size(Tokens.PlayIconSize)
-                        )
-                    }
-                }
+                )
+
                 Row(
                     modifier = Modifier
-                        .align(Alignment.BottomEnd)
+                        .align(Alignment.TopStart)
+                        .fillMaxWidth()
                         .padding(Tokens.SpaceSm),
                     verticalAlignment = Alignment.CenterVertically
                 ) {
-                    TextButton(onClick = { showQuality = true }) {
+                    if (!fullscreen) {
+                        IconButton(
+                            onClick = onMinimize,
+                            modifier = Modifier
+                                .size(Tokens.OverlayButtonSize)
+                                .clip(CircleShape)
+                                .background(Tokens.ControlScrim)
+                        ) {
+                            Icon(
+                                painterResource(R.drawable.ic_chevron_down),
+                                contentDescription = "Kecilkan jadi miniplayer",
+                                tint = Color.White,
+                                modifier = Modifier.size(Tokens.IconSize)
+                            )
+                        }
+                    }
+                    if (state.isLive) {
+                        Spacer(Modifier.width(Tokens.SpaceSm))
+                        LiveBadge()
+                    }
+                    Spacer(Modifier.weight(1f))
+                    Row(
+                        modifier = Modifier
+                            .clip(RoundedCornerShape(Tokens.RadiusPill))
+                            .background(Tokens.GlassFillStrong)
+                            .border(
+                                Tokens.BorderWidth,
+                                Tokens.GlassBorder,
+                                RoundedCornerShape(Tokens.RadiusPill)
+                            )
+                            .clickable { showSettings = true }
+                            .padding(
+                                horizontal = Tokens.SpaceMd,
+                                vertical = Tokens.SpaceSm
+                            ),
+                        verticalAlignment = Alignment.CenterVertically
+                    ) {
                         Text(
                             state.quality?.label ?: "Kualitas",
                             color = Color.White,
-                            fontSize = Tokens.TextMeta
+                            fontSize = Tokens.TextMeta,
+                            fontWeight = FontWeight.Medium
+                        )
+                        Spacer(Modifier.width(Tokens.SpaceSm))
+                        Icon(
+                            painterResource(R.drawable.ic_settings),
+                            contentDescription = "Pengaturan putar",
+                            tint = Color.White,
+                            modifier = Modifier.size(Tokens.IconSizeSmall)
                         )
                     }
-                    IconButton(onClick = onToggleFullscreen) {
-                        Icon(
-                            painterResource(R.drawable.ic_fullscreen),
-                            contentDescription = "Layar penuh",
-                            tint = Color.White,
-                            modifier = Modifier.size(Tokens.IconSize)
+                }
+
+                // Tengah: prev / play-pause lingkaran merah / next.
+                // Saat error/ended tengah diganti aksi pemulihan.
+                when {
+                    state.error != null -> Column(
+                        modifier = Modifier
+                            .align(Alignment.Center)
+                            .padding(Tokens.SpaceLg),
+                        horizontalAlignment = Alignment.CenterHorizontally
+                    ) {
+                        Text(
+                            state.error,
+                            color = Color.White,
+                            fontSize = Tokens.TextBody,
+                            fontWeight = FontWeight.Medium
                         )
+                        Spacer(Modifier.height(Tokens.SpaceMd))
+                        ActionPill(label = "Coba lagi") {
+                            PlayerController.retry()
+                        }
+                    }
+                    state.ended -> Row(
+                        modifier = Modifier.align(Alignment.Center),
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement =
+                            Arrangement.spacedBy(Tokens.SpaceXl)
+                    ) {
+                        IconButton(
+                            onClick = { PlayerController.replay() },
+                            modifier = Modifier
+                                .size(Tokens.OverlayPlaySize)
+                                .clip(CircleShape)
+                                .background(Tokens.Accent)
+                        ) {
+                            Icon(
+                                painterResource(R.drawable.ic_replay),
+                                contentDescription = "Putar lagi",
+                                tint = Color.White,
+                                modifier =
+                                    Modifier.size(Tokens.OverlayPlayIconSize)
+                            )
+                        }
+                        if (hasNext) {
+                            IconButton(
+                                onClick = onNext,
+                                modifier = Modifier
+                                    .size(Tokens.OverlayButtonSize)
+                                    .clip(CircleShape)
+                                    .background(Tokens.ControlScrim)
+                            ) {
+                                Icon(
+                                    painterResource(R.drawable.ic_skip_next),
+                                    contentDescription = "Video berikutnya",
+                                    tint = Color.White,
+                                    modifier = Modifier.size(Tokens.IconSize)
+                                )
+                            }
+                        }
+                    }
+                    !state.buffering -> Row(
+                        modifier = Modifier.align(Alignment.Center),
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement =
+                            Arrangement.spacedBy(Tokens.SpaceXl)
+                    ) {
+                        IconButton(
+                            onClick = onPrevious,
+                            enabled = hasPrevious,
+                            modifier = Modifier
+                                .size(Tokens.OverlayButtonSize)
+                                .clip(CircleShape)
+                                .background(Tokens.ControlScrim)
+                        ) {
+                            Icon(
+                                painterResource(R.drawable.ic_skip_previous),
+                                contentDescription = "Video sebelumnya",
+                                tint = if (hasPrevious) {
+                                    Color.White
+                                } else {
+                                    Color.White.copy(alpha = 0.35f)
+                                },
+                                modifier = Modifier.size(Tokens.IconSize)
+                            )
+                        }
+                        IconButton(
+                            onClick = { PlayerController.togglePlayPause() },
+                            modifier = Modifier
+                                .size(Tokens.OverlayPlaySize)
+                                .clip(CircleShape)
+                                .background(Tokens.Accent)
+                        ) {
+                            if (state.isPlaying) {
+                                Icon(
+                                    painterResource(R.drawable.ic_pause),
+                                    contentDescription = "Jeda",
+                                    tint = Color.White,
+                                    modifier = Modifier.size(
+                                        Tokens.OverlayPlayIconSize
+                                    )
+                                )
+                            } else {
+                                Icon(
+                                    Icons.Filled.PlayArrow,
+                                    contentDescription = "Putar",
+                                    tint = Color.White,
+                                    modifier = Modifier.size(
+                                        Tokens.OverlayPlayIconSize
+                                    )
+                                )
+                            }
+                        }
+                        IconButton(
+                            onClick = onNext,
+                            enabled = hasNext,
+                            modifier = Modifier
+                                .size(Tokens.OverlayButtonSize)
+                                .clip(CircleShape)
+                                .background(Tokens.ControlScrim)
+                        ) {
+                            Icon(
+                                painterResource(R.drawable.ic_skip_next),
+                                contentDescription = "Video berikutnya",
+                                tint = if (hasNext) {
+                                    Color.White
+                                } else {
+                                    Color.White.copy(alpha = 0.35f)
+                                },
+                                modifier = Modifier.size(Tokens.IconSize)
+                            )
+                        }
+                    }
+                }
+
+                // Bawah overlay: waktu + fullscreen + seek bar tipis.
+                Column(
+                    modifier = Modifier
+                        .align(Alignment.BottomStart)
+                        .fillMaxWidth()
+                        .padding(horizontal = Tokens.SpaceMd)
+                ) {
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        verticalAlignment = Alignment.CenterVertically
+                    ) {
+                        Text(
+                            if (state.isLive) {
+                                "Siaran langsung"
+                            } else {
+                                formatDuration(shownPositionMs / 1000) +
+                                    " / " +
+                                    formatDuration(state.durationMs / 1000)
+                            },
+                            color = Color.White,
+                            fontSize = Tokens.TextCaption,
+                            fontWeight = FontWeight.Medium
+                        )
+                        if (scrubFraction != null) {
+                            Spacer(Modifier.width(Tokens.SpaceSm))
+                            Text(
+                                formatDuration(shownPositionMs / 1000),
+                                color = Tokens.Accent,
+                                fontSize = Tokens.TextCaption,
+                                fontWeight = FontWeight.Bold
+                            )
+                        }
+                        Spacer(Modifier.weight(1f))
+                        IconButton(
+                            onClick = onToggleFullscreen,
+                            modifier = Modifier.size(Tokens.OverlayButtonSize)
+                        ) {
+                            Icon(
+                                painterResource(R.drawable.ic_fullscreen),
+                                contentDescription = "Layar penuh",
+                                tint = Color.White,
+                                modifier = Modifier.size(Tokens.IconSize)
+                            )
+                        }
+                    }
+                    if (!state.isLive && state.durationMs > 0) {
+                        SeekBar(
+                            fraction = fraction,
+                            onScrub = { scrubFraction = it },
+                            onScrubFinished = { target ->
+                                PlayerController.seekTo(
+                                    (target * state.durationMs).toLong()
+                                )
+                                scrubFraction = null
+                                showControls = true
+                            }
+                        )
+                    } else {
+                        Spacer(Modifier.height(Tokens.SpaceSm))
                     }
                 }
             }
@@ -1427,7 +1848,11 @@ fun ExpandedPlayer(
                         )
                         Spacer(Modifier.height(Tokens.SpaceSm))
                         Row(verticalAlignment = Alignment.CenterVertically) {
-                            ChannelAvatar(state.uploader, state.uploaderAvatar, Tokens.AvatarSizeSmall)
+                            ChannelAvatar(
+                                state.uploader,
+                                state.uploaderAvatar,
+                                Tokens.AvatarSizeSmall
+                            )
                             Spacer(Modifier.width(Tokens.SpaceSm))
                             Text(
                                 buildString {
@@ -1448,78 +1873,42 @@ fun ExpandedPlayer(
                                 modifier = Modifier.weight(1f)
                             )
                         }
-                        state.error?.let {
-                            Spacer(Modifier.height(Tokens.SpaceSm))
-                            Text(
-                                it,
-                                color = Tokens.Error,
-                                fontSize = Tokens.TextMeta
-                            )
-                        }
-                        Spacer(Modifier.height(Tokens.SpaceSm))
-                        if (state.isLive || state.durationMs <= 0) {
+                        if (openError != null) {
+                            Spacer(Modifier.height(Tokens.SpaceMd))
                             Row(
-                                modifier = Modifier.fillMaxWidth(),
-                                horizontalArrangement = Arrangement.SpaceBetween,
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .clip(
+                                        RoundedCornerShape(
+                                            Tokens.RadiusThumb
+                                        )
+                                    )
+                                    .background(Tokens.GlassFill)
+                                    .border(
+                                        Tokens.BorderWidth,
+                                        Tokens.Error,
+                                        RoundedCornerShape(
+                                            Tokens.RadiusThumb
+                                        )
+                                    )
+                                    .padding(Tokens.SpaceMd),
                                 verticalAlignment = Alignment.CenterVertically
                             ) {
-                                if (state.isLive) {
-                                    LiveBadge()
-                                } else {
-                                    Text(
-                                        formatDuration(state.positionMs / 1000),
-                                        color = Tokens.TextSecondary,
-                                        fontSize = Tokens.TextCaption
-                                    )
+                                Text(
+                                    openError,
+                                    color = Tokens.Error,
+                                    fontSize = Tokens.TextMeta,
+                                    modifier = Modifier.weight(1f)
+                                )
+                                TextButton(onClick = {
+                                    onDismissOpenError()
+                                    PlayerController.replay()
+                                }) {
+                                    Text("Putar lagi", color = Tokens.Accent)
                                 }
-                                Text(
-                                    if (state.isLive) {
-                                        "Siaran langsung"
-                                    } else {
-                                        "Memuat durasi…"
-                                    },
-                                    color = Tokens.TextSecondary,
-                                    fontSize = Tokens.TextCaption
-                                )
-                            }
-                        } else {
-                            val fraction = scrubFraction ?: (
-                                state.positionMs.toFloat() /
-                                    state.durationMs.toFloat()
-                                ).coerceIn(0f, 1f)
-                            Slider(
-                                value = fraction,
-                                onValueChange = { scrubFraction = it },
-                                onValueChangeFinished = {
-                                    scrubFraction?.let {
-                                        PlayerController.seekTo(
-                                            (it * state.durationMs).toLong()
-                                        )
-                                    }
-                                    scrubFraction = null
-                                },
-                                colors = SliderDefaults.colors(
-                                    thumbColor = Tokens.Accent,
-                                    activeTrackColor = Tokens.Accent,
-                                    inactiveTrackColor = Tokens.TrackInactive
-                                )
-                            )
-                            Row(
-                                modifier = Modifier.fillMaxWidth(),
-                                horizontalArrangement = Arrangement.SpaceBetween
-                            ) {
-                                Text(
-                                    formatDuration(
-                                        (fraction * state.durationMs).toLong() / 1000
-                                    ),
-                                    color = Tokens.TextSecondary,
-                                    fontSize = Tokens.TextCaption
-                                )
-                                Text(
-                                    formatDuration(state.durationMs / 1000),
-                                    color = Tokens.TextSecondary,
-                                    fontSize = Tokens.TextCaption
-                                )
+                                TextButton(onClick = onDismissOpenError) {
+                                    Text("Tutup", color = Tokens.Accent)
+                                }
                             }
                         }
                         Spacer(Modifier.height(Tokens.SpaceMd))
@@ -1527,12 +1916,6 @@ fun ExpandedPlayer(
                             horizontalArrangement =
                                 Arrangement.spacedBy(Tokens.SpaceSm)
                         ) {
-                            item {
-                                ActionPill(
-                                    label = "Kualitas ${state.quality?.label ?: ""}"
-                                        .trim()
-                                ) { showQuality = true }
-                            }
                             item {
                                 ActionPill(
                                     label = "Background",
@@ -1552,15 +1935,20 @@ fun ExpandedPlayer(
                                         )
                                     }
                                     context.startActivity(
-                                        Intent.createChooser(send, "Bagikan video")
+                                        Intent.createChooser(
+                                            send, "Bagikan video"
+                                        )
                                     )
                                 }
                             }
                             item {
                                 ActionPill(
-                                    label = "Miniplayer",
-                                    iconRes = R.drawable.ic_chevron_down
-                                ) { onMinimize() }
+                                    label = if (autoplay) {
+                                        "Autoplay nyala"
+                                    } else {
+                                        "Autoplay mati"
+                                    }
+                                ) { onToggleAutoplay() }
                             }
                         }
                     }
@@ -1586,7 +1974,9 @@ fun ExpandedPlayer(
                                         .width(Tokens.NextThumbWidth)
                                         .aspectRatio(16f / 9f)
                                         .clip(
-                                            RoundedCornerShape(Tokens.RadiusThumb)
+                                            RoundedCornerShape(
+                                                Tokens.RadiusThumb
+                                            )
                                         )
                                         .background(Tokens.ThumbPlaceholder)
                                 ) {
@@ -1600,12 +1990,17 @@ fun ExpandedPlayer(
                                                 .align(Alignment.BottomStart)
                                                 .padding(Tokens.SpaceXs)
                                         )
-                                        video.durationSec > 0 -> DurationBadge(
-                                            formatDuration(video.durationSec),
-                                            Modifier
-                                                .align(Alignment.BottomEnd)
-                                                .padding(Tokens.SpaceXs)
-                                        )
+                                        video.durationSec > 0 ->
+                                            DurationBadge(
+                                                formatDuration(
+                                                    video.durationSec
+                                                ),
+                                                Modifier
+                                                    .align(
+                                                        Alignment.BottomEnd
+                                                    )
+                                                    .padding(Tokens.SpaceXs)
+                                            )
                                     }
                                 }
                                 Spacer(Modifier.width(Tokens.SpaceMd))
@@ -1624,7 +2019,9 @@ fun ExpandedPlayer(
                                             append(video.uploader)
                                             if (video.viewCount > 0) {
                                                 append("  •  ")
-                                                append(formatCount(video.viewCount))
+                                                append(
+                                                    formatCount(video.viewCount)
+                                                )
                                                 append(" x ditonton")
                                             }
                                         },
@@ -1643,36 +2040,199 @@ fun ExpandedPlayer(
         }
     }
 
-    if (showQuality) {
-        AlertDialog(
-            onDismissRequest = { showQuality = false },
-            title = { Text("Kualitas") },
-            text = {
-                Column {
-                    state.qualities.forEach { quality ->
-                        TextButton(
-                            onClick = {
-                                showQuality = false
-                                PlayerController.switchQuality(context, quality)
-                            },
-                            modifier = Modifier.fillMaxWidth()
-                        ) {
+    if (showSettings) {
+        ModalBottomSheet(
+            onDismissRequest = { showSettings = false },
+            sheetState = rememberModalBottomSheetState(),
+            containerColor = Tokens.GlassFillStrong
+        ) {
+            Column(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .padding(
+                        horizontal = Tokens.SpaceLg,
+                        vertical = Tokens.SpaceMd
+                    )
+            ) {
+                Text(
+                    "Kualitas",
+                    color = Tokens.TextPrimary,
+                    fontSize = Tokens.TextBody,
+                    fontWeight = FontWeight.Bold
+                )
+                Spacer(Modifier.height(Tokens.SpaceSm))
+                state.qualities.forEach { quality ->
+                    val active = quality.height == state.quality?.height
+                    Row(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .clip(RoundedCornerShape(Tokens.RadiusThumb))
+                            .background(
+                                if (active) {
+                                    Tokens.Accent.copy(alpha = 0.18f)
+                                } else {
+                                    Color.Transparent
+                                }
+                            )
+                            .clickable {
+                                showSettings = false
+                                PlayerController.switchQuality(
+                                    context, quality
+                                )
+                            }
+                            .padding(
+                                horizontal = Tokens.SpaceMd,
+                                vertical = Tokens.SpaceMd
+                            ),
+                        verticalAlignment = Alignment.CenterVertically
+                    ) {
+                        Text(
+                            quality.label,
+                            color = Tokens.TextPrimary,
+                            fontSize = Tokens.TextBody,
+                            modifier = Modifier.weight(1f)
+                        )
+                        if (active) {
                             Text(
-                                quality.label +
-                                    if (quality.height == state.quality?.height) {
-                                        "  •  aktif"
-                                    } else {
-                                        ""
-                                    }
+                                "aktif",
+                                color = Tokens.Accent,
+                                fontSize = Tokens.TextMeta,
+                                fontWeight = FontWeight.Bold
                             )
                         }
                     }
                 }
-            },
-            confirmButton = {
-                TextButton(onClick = { showQuality = false }) { Text("Tutup") }
+                Spacer(Modifier.height(Tokens.SpaceLg))
+                Text(
+                    "Kecepatan putar",
+                    color = Tokens.TextPrimary,
+                    fontSize = Tokens.TextBody,
+                    fontWeight = FontWeight.Bold
+                )
+                Spacer(Modifier.height(Tokens.SpaceSm))
+                LazyRow(
+                    horizontalArrangement =
+                        Arrangement.spacedBy(Tokens.SpaceSm)
+                ) {
+                    items(listOf(0.5f, 0.75f, 1f, 1.25f, 1.5f, 2f)) { speed ->
+                        val active = state.playbackSpeed == speed
+                        Box(
+                            modifier = Modifier
+                                .clip(RoundedCornerShape(Tokens.RadiusPill))
+                                .background(
+                                    if (active) {
+                                        Tokens.Accent
+                                    } else {
+                                        Tokens.GlassFill
+                                    }
+                                )
+                                .border(
+                                    Tokens.BorderWidth,
+                                    Tokens.GlassBorder,
+                                    RoundedCornerShape(Tokens.RadiusPill)
+                                )
+                                .clickable {
+                                    PlayerController.setPlaybackSpeed(speed)
+                                }
+                                .padding(
+                                    horizontal = Tokens.SpaceMd,
+                                    vertical = Tokens.SpaceSm
+                                )
+                        ) {
+                            Text(
+                                if (speed == 1f) {
+                                    "Normal"
+                                } else {
+                                    "${speed}x".replace(".0", "")
+                                },
+                                color = Color.White,
+                                fontSize = Tokens.TextMeta,
+                                fontWeight = FontWeight.Medium
+                            )
+                        }
+                    }
+                }
+                Spacer(Modifier.height(Tokens.SpaceXl))
             }
+        }
+    }
+}
+
+/**
+ * Seek bar tipis merah ala YouTube: area sentuh tinggi, track 3dp,
+ * thumb kecil. Tap = lompat, geser = scrub dengan pratinjau waktu
+ * di overlay, seek sekali saat jari dilepas.
+ */
+@Composable
+fun SeekBar(
+    fraction: Float,
+    onScrub: (Float) -> Unit,
+    onScrubFinished: (Float) -> Unit
+) {
+    var widthPx by remember { mutableStateOf(1) }
+    val latestFraction by rememberUpdatedState(fraction)
+    Box(
+        modifier = Modifier
+            .fillMaxWidth()
+            .height(Tokens.SeekTouchHeight)
+            .onSizeChanged { widthPx = it.width.coerceAtLeast(1) }
+            .pointerInput(widthPx) {
+                detectTapGestures { offset ->
+                    val target = (offset.x / widthPx).coerceIn(0f, 1f)
+                    onScrub(target)
+                    onScrubFinished(target)
+                }
+            }
+            .pointerInput(widthPx) {
+                detectHorizontalDragGestures(
+                    onDragStart = { offset ->
+                        onScrub((offset.x / widthPx).coerceIn(0f, 1f))
+                    },
+                    onDragEnd = {
+                        // Nilai terakhir dikirim lewat onScrub; selesai
+                        // memakai fraction terkini dari pemanggil.
+                        onScrubFinished(latestFraction)
+                    },
+                    onDragCancel = { onScrubFinished(latestFraction) }
+                ) { change, _ ->
+                    change.consume()
+                    onScrub((change.position.x / widthPx).coerceIn(0f, 1f))
+                }
+            },
+        contentAlignment = Alignment.CenterStart
+    ) {
+        Box(
+            modifier = Modifier
+                .fillMaxWidth()
+                .height(Tokens.SeekTrackHeight)
+                .clip(RoundedCornerShape(Tokens.RadiusPill))
+                .background(Tokens.TrackInactive)
         )
+        Box(
+            modifier = Modifier
+                .fillMaxWidth(fraction.coerceIn(0f, 1f))
+                .height(Tokens.SeekTrackHeight)
+                .clip(RoundedCornerShape(Tokens.RadiusPill))
+                .background(Tokens.Accent)
+        )
+        Box(
+            modifier = Modifier
+                .fillMaxWidth()
+                .wrapContentWidth(Alignment.Start)
+        ) {
+            Box(
+                modifier = Modifier
+                    .offset(
+                        x = with(LocalDensity.current) {
+                            (widthPx * fraction).toDp() -
+                                Tokens.SeekThumbSize / 2
+                        }
+                    )
+                    .size(Tokens.SeekThumbSize)
+                    .clip(CircleShape)
+                    .background(Tokens.Accent)
+            )
+        }
     }
 }
 

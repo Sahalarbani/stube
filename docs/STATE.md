@@ -108,3 +108,26 @@
   debounce 250ms, hasil basi dibuang, gagal = kosong diam. Riwayat
   pencarian lokal SharedPreferences (maks 20, duplikat naik atas,
   hapus per item/semua), dropdown glass saat kolom cari fokus.
+- v0.6.0 Bagian 2 (2026-12-23): player overlay B pilihan user
+  (YouTube + glass). Kontrol di atas video: tap tampil/hilang
+  sendiri 3 detik saat memutar (tetap tampil pause/buffering/
+  error/ended/scrub), tengah prev/play lingkaran merah/next, atas
+  chevron + pill glass "720p + gear", bawah waktu + fullscreen +
+  seek bar tipis merah custom (tap lompat, geser scrub pratinjau
+  waktu, seek saat lepas), gradasi atas/bawah. Double-tap
+  kiri/kanan -/+10 detik + indikator, geser video ke bawah =
+  miniplayer (hanya area video, bukan fullscreen). Lembar
+  pengaturan ModalBottomSheet: kualitas asli extractor (aktif
+  ditandai) + kecepatan 0.5-2x (persisten selama sesi, dibawa ke
+  video berikutnya). Pill bawah tinggal Background/Bagikan/
+  Autoplay. Antrean nyata dari daftar yang dilihat: beranda/
+  pencarian = daftar native; tab web = video web kepala antrean +
+  daftar native terakhir. Autoplay DEFAULT NYALA, toggle persisten
+  SharedPreferences stube_player; STATE_ENDED -> lanjut antrean
+  (guard URL anti dobel), prefetch resolve berikutnya saat sisa
+  <=30 detik (loop state terbaru, tidak restart tiap refresh),
+  gagal berikutnya = banner sebab di player + Putar lagi.
+  Autoplay mati + habis = overlay replay + next. Error putar di
+  overlay video + Coba lagi (PlayerController.retry). Live tetap
+  badge + "Siaran langsung" tanpa seek bar. Ikon prev/next/
+  settings/replay vector drawable sendiri.

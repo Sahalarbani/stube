@@ -68,6 +68,13 @@ object Tokens {
     val NavIconSize = 22.dp
     val DropdownMaxHeight = 320.dp
     val RadiusDropdown = 18.dp
+    val OverlayButtonSize = 48.dp
+    val OverlayPlaySize = 64.dp
+    val OverlayPlayIconSize = 34.dp
+    val SeekTouchHeight = 28.dp
+    val SeekThumbSize = 12.dp
+    val SeekTrackHeight = 3.dp
+    val SwipeDownThreshold = 72.dp
 
     // Teks: maks 6 level
     val TextLogo = 22.sp
