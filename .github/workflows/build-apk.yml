@@ -59,6 +59,9 @@ jobs:
           printf '%s' "$KEYSTORE_BASE64" | base64 --decode > "$RUNNER_TEMP/signing/release.keystore"
           chmod 600 "$RUNNER_TEMP/signing/release.keystore"
 
+      - name: Unit test logika personal + merge sync
+        run: ./gradlew testReleaseUnitTest --stacktrace
+
       - name: Build signed release APK
         env:
           RELEASE_KEYSTORE: ${{ runner.temp }}/signing/release.keystore
@@ -103,7 +106,7 @@ jobs:
           tag_name: ${{ steps.check_release.outputs.tag }}
           name: STube ${{ steps.check_release.outputs.tag }}
           body: |
-            Prototipe STube: player native extractor + Media3, miniplayer,
-            background/layar mati, tanpa iklan, pilihan kualitas nyata, UI glass modern.
-            Login akun Google bukan scope prototipe.
+            STube: player native extractor + Media3, miniplayer, background/layar
+            mati, tanpa iklan, kualitas nyata, UI glass netral, login YouTube
+            opsional untuk Saran, Beranda personal dari database lokal.
           files: release-assets/*.apk

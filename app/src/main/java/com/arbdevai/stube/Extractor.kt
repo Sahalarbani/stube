@@ -26,7 +26,10 @@ data class VideoItem(
     val viewCount: Long,
     val thumbnail: String?,
     val isLive: Boolean = false,
-    val uploaderAvatar: String? = null
+    val uploaderAvatar: String? = null,
+    // Alasan jujur kenapa video ini muncul di Beranda personal
+    // ("Sering kamu tonton: X"); null di daftar biasa/trending.
+    val reason: String? = null
 )
 
 data class QualityOption(
@@ -156,6 +159,19 @@ object ExtractorRepo {
                 Log.w("STubeSearch", "saran gagal: ${e.message}")
                 emptyList()
             }
+        }
+
+    /**
+     * Video terkait dari satu video (relatedItems StreamInfo).
+     * Bahan kandidat Beranda personal: yang mirip tontonan user.
+     */
+    suspend fun related(url: String): List<VideoItem> =
+        withContext(Dispatchers.IO) {
+            ensureInit()
+            val info = StreamInfo.getInfo(ServiceList.YouTube, url)
+            info.relatedItems
+                .filterIsInstance<StreamInfoItem>()
+                .map { it.toItem() }
         }
 
     suspend fun resolve(url: String): ResolvedVideo = withContext(Dispatchers.IO) {

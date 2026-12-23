@@ -143,3 +143,32 @@
   Audit hex seluruh kt+res: warna non-netral tersisa hanya Accent
   merah 0xFFFF0033, Error merah muda, palet avatar channel.
   Layout/fitur/player tidak diubah.
+- v0.7.0 (2026-12-23): keputusan user "lokal + firebase biar aman
+  load cepet dan async pada beberapa hp mudah". Bagian 1 LOKAL
+  rilis: SQLite stube.db (LocalDb.kt, SQLiteOpenHelper tanpa
+  dependensi baru; API 29 SQLite 3.22 = tanpa UPSERT, pola
+  baca-dulu-tulis CONFLICT_REPLACE) mencatat watch_history (id,
+  judul, channel, thumbnail, durasi, posisi terakhir, total detik
+  ditonton delta sesi, play/selesai/skip cepat, timestamp, dirty
+  untuk sync) + search_log. Tracking di MainActivity: hitung detik
+  benar-benar diputar, simpan tiap 5 detik + saat ganti video,
+  <15 detik = skip, ended = selesai sekali per URL. Beranda
+  personal (PersonalFeed.kt): profil selera channel/kata judul/
+  pencarian, completion, decay half-life 14 hari; kandidat related
+  3 benih terkuat + pencarian teratas + trending selingan tiap 6;
+  sudah ditonton disaring; alasan jujur di kartu ("Sering kamu
+  tonton: X"). Chip: Untukmu (personal, default) / Trending
+  (jelajah lama tetap ada) / kategori lama. Cold start = trending
+  (+pencarian). Seksi Lanjutkan menonton/Riwayat lokal di atas
+  feed Untukmu: bar progres, tap resume posisi terakhir
+  (PlayerController.play startPositionMs), hapus satu/semua.
+  Login YouTube WebView TIDAK dihapus (menunggu lokal terbukti).
+- Bagian 2 FIREBASE disiapkan, BELUM live: belum ada project
+  Firebase STube/google-services.json (tidak pakai project Sboard).
+  Di repo: docs/FIREBASE-SYNC.md (skema users/<uid>/watch|search,
+  langkah console persis), firebase/database.rules.json (default
+  tolak, per-uid ketat + validasi; belum diuji emulator karena
+  project belum ada), SyncMerge.kt (merge terbesar/terbaru +
+  payload, murni). Unit test PersonalFeedTest + CI
+  testReleaseUnitTest sebelum assemble. google-services.json masuk
+  .gitignore (pola Sboard: secret, tidak di-commit).

@@ -6,3 +6,5 @@ local.properties
 .idea/
 __pycache__/
 scripts/
+google-services.json
+app/google-services.json

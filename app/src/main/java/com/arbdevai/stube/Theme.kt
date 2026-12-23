@@ -65,6 +65,7 @@ object Tokens {
     val MiniHeight = 64.dp
     val MiniThumbWidth = 96.dp
     val NextThumbWidth = 112.dp
+    val HistoryCardWidth = 168.dp
     val IconSize = 24.dp
     val IconSizeSmall = 18.dp
     val PlayButtonSize = 72.dp

@@ -10,3 +10,10 @@ sebagai media player Android.
 Scope: beranda/trending + pencarian, player native gesture seek +
 kualitas nyata di atas 360p, miniplayer, background, MediaSession.
 Bukan scope: login akun Google (extractor umumnya tanpa login).
+
+Pembaruan 2026-12-23: login YouTube opsional via WebView hanya
+untuk Saran/Riwayat/Profil akun (terbukti login), tanpa login
+tetap jalan penuh. Beranda personal dari database lokal perilaku
+(sumber kebenaran, offline) + Firebase sebagai sync async antar
+HP (Bagian 2, menunggu project Firebase STube; lihat
+docs/FIREBASE-SYNC.md).

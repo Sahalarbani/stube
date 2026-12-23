@@ -104,7 +104,11 @@ object PlayerController {
     private fun knownDurationMs(exo: ExoPlayer): Long =
         if (exo.duration == C.TIME_UNSET) 0 else exo.duration.coerceAtLeast(0)
 
-    fun play(context: Context, video: ResolvedVideo) {
+    fun play(
+        context: Context,
+        video: ResolvedVideo,
+        startPositionMs: Long = 0
+    ) {
         resolved = video
         val quality = video.qualities.firstOrNull { it.height <= 720 }
             ?: video.qualities.last()
@@ -127,6 +131,10 @@ object PlayerController {
         val exo = ensurePlayer(context)
         exo.setMediaSource(buildSource(video, quality))
         exo.prepare()
+        // Lanjutkan posisi terakhir dari riwayat lokal (0 = awal).
+        if (startPositionMs > 0 && !video.isLive) {
+            exo.seekTo(startPositionMs)
+        }
         exo.setPlaybackSpeed(_state.value.playbackSpeed)
         exo.playWhenReady = true
     }

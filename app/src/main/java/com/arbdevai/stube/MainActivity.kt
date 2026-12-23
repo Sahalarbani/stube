@@ -108,6 +108,7 @@ import androidx.media3.ui.PlayerView
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
+import kotlinx.coroutines.NonCancellable
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
@@ -117,6 +118,8 @@ import okhttp3.Request
 class MainActivity : ComponentActivity() {
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
+        // Database lokal perilaku (sumber kebenaran Beranda personal).
+        LocalDb.init(this)
         if (android.os.Build.VERSION.SDK_INT >= 33) {
             requestPermissions(
                 arrayOf(android.Manifest.permission.POST_NOTIFICATIONS), 1
@@ -195,7 +198,11 @@ private object SearchHistoryStore {
     }
 }
 
-private data class Category(val label: String, val query: String?)
+private data class Category(
+    val label: String,
+    val query: String?,
+    val personal: Boolean = false
+)
 
 private enum class AppTab(val label: String, val iconRes: Int, val webUrl: String?) {
     BERANDA("Beranda", R.drawable.ic_nav_home, null),
@@ -205,7 +212,10 @@ private enum class AppTab(val label: String, val iconRes: Int, val webUrl: Strin
 }
 
 private val Categories = listOf(
-    Category("Semua", null),
+    // Untukmu = Beranda personal dari database lokal (default).
+    // Trending = jelajah umum lama, tetap ada, tidak dihapus diam-diam.
+    Category("Untukmu", null, personal = true),
+    Category("Trending", null),
     Category("Musik", "musik indonesia terbaru"),
     Category("Game", "gameplay indonesia"),
     Category("Live", "live streaming indonesia"),
@@ -227,6 +237,10 @@ fun STubeApp() {
     }
     val focusManager = LocalFocusManager.current
     var videos by remember { mutableStateOf<List<VideoItem>>(emptyList()) }
+    var historyRecords by remember {
+        mutableStateOf<List<WatchRecord>>(emptyList())
+    }
+    var handledCompletedUrl by remember { mutableStateOf<String?>(null) }
     var loading by remember { mutableStateOf(true) }
     var error by remember { mutableStateOf<String?>(null) }
     var opening by remember { mutableStateOf(false) }
@@ -273,6 +287,22 @@ fun STubeApp() {
         }
     }
 
+    fun refreshHistory() {
+        scope.launch(Dispatchers.IO) {
+            val records = LocalDb.history(30)
+            withContext(Dispatchers.Main) { historyRecords = records }
+        }
+    }
+
+    fun loadCategory(item: Category) {
+        val q = item.query
+        when {
+            item.personal -> load { PersonalFeedRepo.load() }
+            q == null -> load { ExtractorRepo.trending() }
+            else -> load { ExtractorRepo.search(q) }
+        }
+    }
+
     fun open(
         video: VideoItem,
         newQueue: List<VideoItem>? = null,
@@ -293,7 +323,13 @@ fun STubeApp() {
                 prefetchError = null
                 openError = null
                 handledEndedUrl = null
-                PlayerController.play(context, resolved)
+                // Catat ke database lokal + ambil posisi resume.
+                // IO singkat; gagal DB = resume 0, video tetap jalan.
+                val resumeMs = withContext(Dispatchers.IO) {
+                    LocalDb.recordPlayStart(resolved)
+                }
+                PlayerController.play(context, resolved, resumeMs)
+                refreshHistory()
             } catch (e: Exception) {
                 // Gagal saat player expanded (mis. autoplay berikutnya)
                 // harus terlihat di player, bukan tenggelam di Beranda.
@@ -346,6 +382,7 @@ fun STubeApp() {
         query = q
         suggestions = emptyList()
         searchHistory = SearchHistoryStore.add(context, q)
+        scope.launch(Dispatchers.IO) { LocalDb.recordSearch(q) }
         focusManager.clearFocus()
         tab = AppTab.BERANDA
         category = Categories.first()
@@ -440,7 +477,8 @@ fun STubeApp() {
     }
 
     LaunchedEffect(Unit) {
-        load { ExtractorRepo.trending() }
+        load { PersonalFeedRepo.load() }
+        refreshHistory()
         Updater.check()?.let { update = UpdateUiState.Available(it) }
     }
 
@@ -449,6 +487,66 @@ fun STubeApp() {
         while (playerState.mode != PlayerMode.NONE) {
             PlayerController.refreshPosition()
             delay(500)
+        }
+    }
+
+    // Catat perilaku menonton ke database lokal: tiap detik yang
+    // benar-benar diputar dihitung, disimpan berkala (posisi +
+    // delta detik) dan saat video berganti/ditutup. Ditinggal
+    // < 15 detik = skip cepat (sinyal negatif selera).
+    LaunchedEffect(playerState.url) {
+        val url = playerState.url
+        if (url.isBlank()) return@LaunchedEffect
+        var sessionSec = 0L
+        var persistedSec = 0L
+        var lastKnownPositionMs = -1L
+        try {
+            while (true) {
+                delay(1_000)
+                val current = PlayerController.state.value
+                if (current.url != url ||
+                    current.mode == PlayerMode.NONE
+                ) {
+                    break
+                }
+                if (current.isPlaying) sessionSec++
+                lastKnownPositionMs = current.positionMs
+                if (sessionSec - persistedSec >= 5) {
+                    val delta = sessionSec - persistedSec
+                    persistedSec = sessionSec
+                    val position = current.positionMs
+                    withContext(Dispatchers.IO) {
+                        LocalDb.recordProgress(url, position, delta)
+                    }
+                }
+            }
+        } finally {
+            val position = PlayerController.state.value
+                .takeIf { it.url == url }?.positionMs
+                ?: lastKnownPositionMs
+            val delta = sessionSec - persistedSec
+            val quickSkip = sessionSec in 1..14 &&
+                handledCompletedUrl != url
+            withContext(NonCancellable + Dispatchers.IO) {
+                if (position >= 0 || delta > 0) {
+                    LocalDb.recordProgress(url, position, delta)
+                }
+                if (quickSkip) LocalDb.recordQuickSkip(url)
+            }
+            refreshHistory()
+        }
+    }
+
+    // Video habis sampai akhir: catat selesai (sekali per URL),
+    // terlepas dari autoplay nyala/mati.
+    LaunchedEffect(playerState.ended, playerState.url) {
+        if (playerState.ended && playerState.url.isNotBlank() &&
+            handledCompletedUrl != playerState.url
+        ) {
+            handledCompletedUrl = playerState.url
+            val url = playerState.url
+            withContext(Dispatchers.IO) { LocalDb.recordCompleted(url) }
+            refreshHistory()
         }
     }
 
@@ -538,7 +636,7 @@ fun STubeApp() {
                             query = ""
                             tab = AppTab.BERANDA
                             category = Categories.first()
-                            load { ExtractorRepo.trending() }
+                            loadCategory(Categories.first())
                         },
                         modifier = Modifier.weight(1f)
                     )
@@ -674,12 +772,7 @@ fun STubeApp() {
                         ) {
                             category = item
                             query = ""
-                            val q = item.query
-                            if (q == null) {
-                                load { ExtractorRepo.trending() }
-                            } else {
-                                load { ExtractorRepo.search(q) }
-                            }
+                            loadCategory(item)
                         }
                     }
                 }
@@ -727,8 +820,7 @@ fun STubeApp() {
                             fontSize = Tokens.TextBody
                         )
                         TextButton(onClick = {
-                            category = Categories.first()
-                            load { ExtractorRepo.trending() }
+                            loadCategory(category)
                         }) {
                             Text("Coba lagi", color = Tokens.Accent)
                         }
@@ -748,6 +840,41 @@ fun STubeApp() {
                         ),
                         verticalArrangement = Arrangement.spacedBy(Tokens.SpaceMd)
                     ) {
+                        if (category.personal &&
+                            historyRecords.isNotEmpty()
+                        ) {
+                            item(key = "riwayat-lokal") {
+                                HistorySection(
+                                    records = historyRecords,
+                                    onOpen = { record ->
+                                        val items = historyRecords
+                                            .map { rec -> rec.toVideoItem() }
+                                        val index = items
+                                            .indexOfFirst { item ->
+                                                item.url == record.url
+                                            }
+                                        open(
+                                            record.toVideoItem(),
+                                            items, index
+                                        )
+                                    },
+                                    onDelete = { record ->
+                                        scope.launch(Dispatchers.IO) {
+                                            LocalDb.deleteHistoryItem(
+                                                record.videoId
+                                            )
+                                            refreshHistory()
+                                        }
+                                    },
+                                    onClearAll = {
+                                        scope.launch(Dispatchers.IO) {
+                                            LocalDb.clearHistory()
+                                            refreshHistory()
+                                        }
+                                    }
+                                )
+                            }
+                        }
                         items(videos, key = { it.url }) { video ->
                             VideoCard(video) { openFromList(video) }
                         }
@@ -1121,6 +1248,132 @@ fun GlassCard(modifier: Modifier = Modifier, content: @Composable () -> Unit) {
     }
 }
 
+private fun WatchRecord.toVideoItem(): VideoItem = VideoItem(
+    url = url,
+    title = title,
+    uploader = uploader,
+    durationSec = durationSec,
+    viewCount = 0,
+    thumbnail = thumbnail
+)
+
+/**
+ * Riwayat lokal + lanjutkan menonton (database lokal, bukan akun).
+ * Kartu mendatar dengan bar progres posisi terakhir; tap = putar
+ * lagi dan lanjut dari posisi itu, x = hapus satu, Hapus = semua
+ * riwayat + sinyal selera lokal.
+ */
+@Composable
+fun HistorySection(
+    records: List<WatchRecord>,
+    onOpen: (WatchRecord) -> Unit,
+    onDelete: (WatchRecord) -> Unit,
+    onClearAll: () -> Unit
+) {
+    Column {
+        Row(
+            modifier = Modifier.fillMaxWidth(),
+            verticalAlignment = Alignment.CenterVertically
+        ) {
+            Text(
+                if (records.any { it.resumable }) {
+                    "Lanjutkan menonton"
+                } else {
+                    "Riwayat lokal"
+                },
+                color = Tokens.TextPrimary,
+                fontSize = Tokens.TextTitle,
+                fontWeight = FontWeight.Bold,
+                modifier = Modifier.weight(1f)
+            )
+            TextButton(onClick = onClearAll) {
+                Text(
+                    "Hapus riwayat",
+                    color = Tokens.Accent,
+                    fontSize = Tokens.TextMeta
+                )
+            }
+        }
+        LazyRow(
+            horizontalArrangement = Arrangement.spacedBy(Tokens.SpaceMd)
+        ) {
+            items(records, key = { it.videoId }) { record ->
+                GlassCard(
+                    modifier = Modifier
+                        .width(Tokens.HistoryCardWidth)
+                        .clickable { onOpen(record) }
+                ) {
+                    Box(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .aspectRatio(16f / 9f)
+                            .clip(RoundedCornerShape(Tokens.RadiusThumb))
+                            .background(Tokens.ThumbPlaceholder)
+                    ) {
+                        Thumbnail(record.thumbnail, Modifier.fillMaxSize())
+                        if (record.durationSec > 0) {
+                            DurationBadge(
+                                formatDuration(record.durationSec),
+                                Modifier
+                                    .align(Alignment.BottomEnd)
+                                    .padding(Tokens.SpaceSm)
+                            )
+                        }
+                        if (record.progressFraction > 0f) {
+                            Box(
+                                modifier = Modifier
+                                    .align(Alignment.BottomStart)
+                                    .fillMaxWidth(
+                                        record.progressFraction
+                                    )
+                                    .height(Tokens.ProgressHeight)
+                                    .background(Tokens.Accent)
+                            )
+                        }
+                    }
+                    Row(
+                        modifier = Modifier.padding(
+                            top = Tokens.SpaceSm,
+                            start = Tokens.SpaceXs,
+                            end = Tokens.SpaceXs,
+                            bottom = Tokens.SpaceXs
+                        ),
+                        verticalAlignment = Alignment.Top
+                    ) {
+                        Column(modifier = Modifier.weight(1f)) {
+                            Text(
+                                record.title,
+                                color = Tokens.TextPrimary,
+                                fontSize = Tokens.TextMeta,
+                                fontWeight = FontWeight.Medium,
+                                maxLines = 2,
+                                overflow = TextOverflow.Ellipsis
+                            )
+                            Text(
+                                record.uploader,
+                                color = Tokens.TextSecondary,
+                                fontSize = Tokens.TextCaption,
+                                maxLines = 1,
+                                overflow = TextOverflow.Ellipsis
+                            )
+                        }
+                        IconButton(onClick = { onDelete(record) }) {
+                            Icon(
+                                Icons.Filled.Close,
+                                contentDescription =
+                                    "Hapus dari riwayat",
+                                tint = Tokens.TextSecondary,
+                                modifier = Modifier
+                                    .size(Tokens.IconSizeSmall)
+                            )
+                        }
+                    }
+                }
+            }
+        }
+    }
+}
+
 @Composable
 fun VideoCard(video: VideoItem, onClick: () -> Unit) {
     GlassCard(
@@ -1184,6 +1437,16 @@ fun VideoCard(video: VideoItem, onClick: () -> Unit) {
                     maxLines = 1,
                     overflow = TextOverflow.Ellipsis
                 )
+                if (video.reason != null) {
+                    Spacer(Modifier.height(Tokens.SpaceXs))
+                    Text(
+                        video.reason,
+                        color = Tokens.Accent,
+                        fontSize = Tokens.TextCaption,
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis
+                    )
+                }
             }
         }
     }
