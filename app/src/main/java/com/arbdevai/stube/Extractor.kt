@@ -136,6 +136,28 @@ object ExtractorRepo {
             .map { it.toItem() }
     }
 
+    /**
+     * Saran pencarian dari SuggestionExtractor YouTube
+     * (ServiceList.YouTube.suggestionExtractor.suggestionList,
+     * API NewPipeExtractor v0.27.2). Gagal = daftar kosong, tidak
+     * pernah melempar ke UI: saran hanya bantuan, pencarian tetap jalan.
+     */
+    suspend fun suggestions(query: String): List<String> =
+        withContext(Dispatchers.IO) {
+            try {
+                ensureInit()
+                ServiceList.YouTube.suggestionExtractor
+                    ?.suggestionList(query)
+                    ?.filter { it.isNotBlank() }
+                    ?.distinct()
+                    ?.take(8)
+                    ?: emptyList()
+            } catch (e: Exception) {
+                Log.w("STubeSearch", "saran gagal: ${e.message}")
+                emptyList()
+            }
+        }
+
     suspend fun resolve(url: String): ResolvedVideo = withContext(Dispatchers.IO) {
         ensureInit()
         val start = System.currentTimeMillis()

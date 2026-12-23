@@ -66,6 +66,8 @@ object Tokens {
     val NavHeight = 64.dp
     val NavClearance = 92.dp
     val NavIconSize = 22.dp
+    val DropdownMaxHeight = 320.dp
+    val RadiusDropdown = 18.dp
 
     // Teks: maks 6 level
     val TextLogo = 22.sp

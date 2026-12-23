@@ -92,3 +92,19 @@
   terbatas area komponennya. CI guard: grep awaitPointerEvent di
   app/src/main/java = CI merah. User mungkin perlu unduh manual
   v0.4.1 karena v0.4.0 tidak bisa disentuh untuk tap popup update.
+- v0.5.0 (2026-12-23): UI dobel dihilangkan + saran/riwayat pencarian.
+  Bukti HP v0.4.1: LOGIN BERHASIL di Profil (hybrid WebView terbukti),
+  tapi navbar web (Beranda/Shorts/Subscription/Anda) dobel di atas
+  navbar STube, tab Profil mendarat di feed beranda (redirect login),
+  pencarian native tanpa saran/riwayat. Perbaikan: suntik CSS
+  sembunyikan ytm-pivot-bar-renderer + ytm-mobile-topbar-renderer
+  (selector DOM m.youtube.com terdokumentasi; konten/chip web tetap,
+  chip digeser top:0; MutationObserver + suntik ulang tiap halaman/
+  URL SPA; fail-safe selector hilang = tampil apa adanya; halaman
+  login Google tidak disentuh). Tab Profil/Riwayat yang mendarat di
+  "/" (redirect login) dimuat ulang ke tujuannya sekali per pemilihan
+  tab (guard anti-loop). Saran pencarian:
+  ServiceList.YouTube.suggestionExtractor.suggestionList (v0.27.2),
+  debounce 250ms, hasil basi dibuang, gagal = kosong diam. Riwayat
+  pencarian lokal SharedPreferences (maks 20, duplikat naik atas,
+  hapus per item/semua), dropdown glass saat kolom cari fokus.

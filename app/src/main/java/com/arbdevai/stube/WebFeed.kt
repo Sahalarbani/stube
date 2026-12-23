@@ -159,6 +159,52 @@ private class WatchBridge(
     }
 }
 
+/**
+ * Sembunyikan chrome YouTube mobile yang dobel dengan UI STube:
+ * navbar bawah web (ytm-pivot-bar-renderer: Beranda/Shorts/
+ * Subscription/Anda) dan header atas web (ytm-mobile-topbar-renderer:
+ * logo + ikon cari/akun). Selector dari struktur DOM m.youtube.com
+ * yang terdokumentasi (inventaris renderer FilterTube: shell
+ * ytm-app > ytm-mobile-topbar-renderer#header-bar +
+ * ytm-pivot-bar-renderer). Konten TIDAK disentuh: kartu, shelf
+ * Shorts, dan chip kategori web tetap tampil (chip native hanya ada
+ * di Beranda, jadi tidak dobel; chip web digeser ke atas mengisi
+ * ruang header yang hilang). Fail-safe: selector tidak ketemu =
+ * halaman tampil apa adanya, feed/login tidak rusak. MutationObserver
+ * menjaga style tetap ada melewati navigasi SPA yang me-render ulang
+ * shell; suntikan diulang tiap halaman selesai / URL SPA berubah.
+ * Risiko: YouTube mengganti nama renderer -> chrome web muncul lagi
+ * (dobel) sampai selector diperbarui, tidak lebih buruk dari itu.
+ */
+private const val CHROME_HIDE_SCRIPT = """
+(function(){
+  var css = 'ytm-pivot-bar-renderer{display:none!important}'
+    + 'ytm-mobile-topbar-renderer{display:none!important}'
+    + 'ytm-app{padding-top:0!important;padding-bottom:0!important}'
+    + 'body[has-pivot-bar="true"] ytm-app{padding-bottom:0!important}'
+    + 'ytm-feed-filter-chip-bar-renderer{top:0!important}';
+  function apply(){
+    var el = document.getElementById('stube-chrome-hide');
+    if (!el) {
+      el = document.createElement('style');
+      el.id = 'stube-chrome-hide';
+      (document.head || document.documentElement).appendChild(el);
+    }
+    if (el.textContent !== css) el.textContent = css;
+  }
+  apply();
+  if (!window.__stubeChromeObserver) {
+    window.__stubeChromeObserver = new MutationObserver(apply);
+    window.__stubeChromeObserver.observe(
+      document.documentElement, {childList: true, subtree: false});
+    if (document.head) {
+      window.__stubeChromeObserver.observe(
+        document.head, {childList: true});
+    }
+  }
+})();
+"""
+
 private const val CLICK_HOOK_SCRIPT = """
 (function(){
   if (window.__stubeHook) return;
@@ -192,6 +238,11 @@ fun WebFeedScreen(
 ) {
     val context = LocalContext.current
     val currentOnWatch by rememberUpdatedState(onWatchVideo)
+    val currentTargetUrl by rememberUpdatedState(targetUrl)
+    // Tujuan tab yang sedang dipilih; dipakai mengembalikan halaman
+    // ke tab-nya bila login me-redirect ke beranda web (kasus nyata
+    // v0.4.1: login di Profil berhasil tapi mendarat di feed beranda).
+    var restoredForTarget by remember { mutableStateOf<String?>(null) }
     val gate = remember { WatchGate() }
     var progress by remember { mutableStateOf(0) }
     var errorMessage by remember { mutableStateOf<String?>(null) }
@@ -281,11 +332,46 @@ fun WebFeedScreen(
             errorMessage = null
         }
 
+        // Chrome web disembunyikan hanya di host YouTube; halaman
+        // login Google tidak disentuh sama sekali.
+        private fun injectChromeHide(view: WebView, url: String?) {
+            val host = url?.let { Uri.parse(it).host } ?: return
+            if (host == "youtube.com" || host.endsWith(".youtube.com")) {
+                view.evaluateJavascript(CHROME_HIDE_SCRIPT, null)
+            }
+        }
+
+        // Login Google me-redirect kembali ke beranda web, bukan ke
+        // halaman tab yang dipilih. Bila tab aktif Profil/Riwayat tapi
+        // halaman mendarat di "/", muat ulang tujuan tab SEKALI per
+        // pemilihan tab (guard anti-loop bila rute tujuan memang
+        // selalu redirect ke beranda). Chrome web yang bisa membawa
+        // user ke beranda secara sengaja sudah disembunyikan, jadi
+        // mendarat di "/" pada tab ini praktis selalu redirect.
+        private fun restoreDesiredTab(view: WebView, url: String?) {
+            if (isPopup) return
+            val desired = currentTargetUrl
+            val desiredPath = Uri.parse(desired).path?.trimEnd('/').orEmpty()
+            if (desiredPath != "/feed/you" && desiredPath != "/feed/history") return
+            val landedPath = url?.let { Uri.parse(it).path }
+                ?.trimEnd('/').orEmpty()
+            if (landedPath.isNotEmpty()) return
+            if (restoredForTarget == desired) return
+            restoredForTarget = desired
+            Log.i(WEB_FEED_TAG, "mendarat beranda, kembali ke $desiredPath")
+            view.loadUrl(desired)
+        }
+
         override fun doUpdateVisitedHistory(view: WebView, url: String?, isReload: Boolean) {
             // SPA YouTube mobile berpindah halaman via pushState tanpa
             // load penuh; callback ini yang melihat URL barunya.
             val uri = url?.let { Uri.parse(it) } ?: return
-            val videoId = extractWatchVideoId(uri) ?: return
+            val videoId = extractWatchVideoId(uri)
+            if (videoId == null) {
+                injectChromeHide(view, url)
+                restoreDesiredTab(view, url)
+                return
+            }
             view.stopLoading()
             if (gate.accept(videoId)) {
                 Log.i(WEB_FEED_TAG, "cegat watch (history SPA) $videoId")
@@ -306,6 +392,8 @@ fun WebFeedScreen(
             val host = url?.let { Uri.parse(it).host }
             if (host != null && (host == "youtube.com" || host.endsWith(".youtube.com"))) {
                 view.evaluateJavascript(CLICK_HOOK_SCRIPT, null)
+                injectChromeHide(view, url)
+                restoreDesiredTab(view, url)
             }
         }
 
@@ -397,6 +485,8 @@ fun WebFeedScreen(
     // Pindah tab web memuat halaman tab tujuan; posisi scroll tab
     // sebelumnya tidak dipertahankan.
     LaunchedEffect(targetUrl) {
+        // Pemilihan tab baru memberi satu kesempatan pemulihan lagi.
+        restoredForTarget = null
         val current = webView.url?.let { Uri.parse(it) }
         val target = Uri.parse(targetUrl)
         val currentPath = current?.path?.trimEnd('/').orEmpty()
@@ -411,6 +501,7 @@ fun WebFeedScreen(
     // lain di dalam WebView, mis. halaman channel).
     LaunchedEffect(reloadSignal) {
         if (reloadSignal == 0) return@LaunchedEffect
+        restoredForTarget = null
         val currentPath = webView.url?.let { Uri.parse(it).path }
             ?.trimEnd('/').orEmpty()
         val targetPath = Uri.parse(targetUrl).path?.trimEnd('/').orEmpty()

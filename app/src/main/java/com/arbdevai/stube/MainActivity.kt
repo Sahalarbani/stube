@@ -1,6 +1,7 @@
 package com.arbdevai.stube
 
 import android.app.Activity
+import android.content.Context
 import android.content.Intent
 import android.content.pm.ActivityInfo
 import android.graphics.BitmapFactory
@@ -30,7 +31,10 @@ import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxHeight
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.WindowInsets
+import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.verticalScroll
 import androidx.compose.foundation.layout.ime
 import androidx.compose.foundation.layout.navigationBarsPadding
 import androidx.compose.foundation.layout.padding
@@ -81,8 +85,10 @@ import androidx.compose.ui.graphics.SolidColor
 import androidx.compose.ui.graphics.asImageBitmap
 import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.layout.ContentScale
+import androidx.compose.ui.focus.onFocusChanged
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalDensity
+import androidx.compose.ui.platform.LocalFocusManager
 import androidx.compose.ui.res.painterResource
 import androidx.compose.ui.text.TextStyle
 import androidx.compose.ui.text.font.FontWeight
@@ -140,6 +146,47 @@ class MainActivity : ComponentActivity() {
 private fun formatMb(bytes: Long): String =
     String.format(java.util.Locale("id", "ID"), "%.1f MB", bytes / 1_000_000.0)
 
+/**
+ * Riwayat pencarian lokal (SharedPreferences, tanpa dependensi baru):
+ * maks 20, duplikat (abaikan kapital) naik ke atas. Hanya query yang
+ * benar-benar dicari user yang disimpan; chip kategori tidak.
+ */
+private object SearchHistoryStore {
+    private const val PREFS = "stube_search"
+    private const val KEY = "history"
+    private const val MAX = 20
+
+    fun load(context: Context): List<String> {
+        val raw = context.getSharedPreferences(PREFS, Context.MODE_PRIVATE)
+            .getString(KEY, null) ?: return emptyList()
+        return try {
+            val array = org.json.JSONArray(raw)
+            (0 until array.length()).mapNotNull { i ->
+                array.optString(i).takeIf { it.isNotBlank() }
+            }
+        } catch (e: Exception) {
+            emptyList()
+        }
+    }
+
+    fun save(context: Context, history: List<String>) {
+        val array = org.json.JSONArray()
+        history.take(MAX).forEach { array.put(it) }
+        context.getSharedPreferences(PREFS, Context.MODE_PRIVATE)
+            .edit().putString(KEY, array.toString()).apply()
+    }
+
+    fun add(context: Context, query: String): List<String> {
+        val q = query.trim()
+        if (q.isBlank()) return load(context)
+        val next = (listOf(q) + load(context).filter {
+            !it.equals(q, ignoreCase = true)
+        }).take(MAX)
+        save(context, next)
+        return next
+    }
+}
+
 private data class Category(val label: String, val query: String?)
 
 private enum class AppTab(val label: String, val iconRes: Int, val webUrl: String?) {
@@ -165,6 +212,12 @@ fun STubeApp() {
     val playerState by PlayerController.state.collectAsState()
 
     var query by remember { mutableStateOf("") }
+    var searchFocused by remember { mutableStateOf(false) }
+    var suggestions by remember { mutableStateOf<List<String>>(emptyList()) }
+    var searchHistory by remember {
+        mutableStateOf(SearchHistoryStore.load(context))
+    }
+    val focusManager = LocalFocusManager.current
     var videos by remember { mutableStateOf<List<VideoItem>>(emptyList()) }
     var loading by remember { mutableStateOf(true) }
     var error by remember { mutableStateOf<String?>(null) }
@@ -225,12 +278,31 @@ fun STubeApp() {
         )
     }
 
-    fun submitSearch() {
-        val q = query.trim()
+    fun submitSearch(raw: String = query) {
+        val q = raw.trim()
         if (q.isBlank()) return
+        query = q
+        suggestions = emptyList()
+        searchHistory = SearchHistoryStore.add(context, q)
+        focusManager.clearFocus()
         tab = AppTab.BERANDA
         category = Categories.first()
         load { ExtractorRepo.search(q) }
+    }
+
+    // Saran pencarian: debounce 250 ms, permintaan basi dibatalkan
+    // oleh LaunchedEffect (key berubah) dan hasil basi dibuang dengan
+    // memeriksa query saat hasil tiba. Gagal = kosong, diam.
+    val currentQuery by rememberUpdatedState(query)
+    LaunchedEffect(query, searchFocused) {
+        val q = query.trim()
+        if (!searchFocused || q.isEmpty()) {
+            suggestions = emptyList()
+            return@LaunchedEffect
+        }
+        delay(250)
+        val result = ExtractorRepo.suggestions(q)
+        if (currentQuery.trim() == q) suggestions = result
     }
 
     // Alur update: panel tidak pernah hilang di tengah jalan. Tap Update
@@ -356,6 +428,7 @@ fun STubeApp() {
                     SearchPill(
                         query = query,
                         onQueryChange = { query = it },
+                        onFocusChange = { searchFocused = it },
                         onSearch = { submitSearch() },
                         onClear = {
                             query = ""
@@ -365,6 +438,125 @@ fun STubeApp() {
                         },
                         modifier = Modifier.weight(1f)
                     )
+                }
+                // Dropdown saran/riwayat pencarian: query kosong =
+                // riwayat lokal, mengetik = saran extractor. Panel
+                // glass di aliran layout (mendorong konten), bukan
+                // overlay yang bisa menelan sentuhan di luar maksud.
+                if (searchFocused &&
+                    (suggestions.isNotEmpty() ||
+                        (query.isBlank() && searchHistory.isNotEmpty()))
+                ) {
+                    val showHistory = query.isBlank()
+                    Column(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .padding(horizontal = Tokens.ScreenMargin)
+                            .clip(RoundedCornerShape(Tokens.RadiusDropdown))
+                            .background(Tokens.GlassFillStrong)
+                            .border(
+                                Tokens.BorderWidth,
+                                Tokens.GlassBorder,
+                                RoundedCornerShape(Tokens.RadiusDropdown)
+                            )
+                            .heightIn(max = Tokens.DropdownMaxHeight)
+                            .verticalScroll(rememberScrollState())
+                            .padding(vertical = Tokens.SpaceSm)
+                    ) {
+                        if (showHistory) {
+                            Row(
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .padding(
+                                        horizontal = Tokens.SpaceLg,
+                                        vertical = Tokens.SpaceXs
+                                    ),
+                                verticalAlignment = Alignment.CenterVertically
+                            ) {
+                                Text(
+                                    "Riwayat pencarian",
+                                    color = Tokens.TextSecondary,
+                                    fontSize = Tokens.TextMeta,
+                                    fontWeight = FontWeight.Bold,
+                                    modifier = Modifier.weight(1f)
+                                )
+                                TextButton(onClick = {
+                                    searchHistory = emptyList()
+                                    SearchHistoryStore.save(
+                                        context, emptyList()
+                                    )
+                                }) {
+                                    Text(
+                                        "Hapus semua",
+                                        color = Tokens.Accent,
+                                        fontSize = Tokens.TextMeta
+                                    )
+                                }
+                            }
+                        }
+                        val rows = if (showHistory) searchHistory
+                        else suggestions
+                        rows.forEach { item ->
+                            Row(
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .clickable { submitSearch(item) }
+                                    .padding(
+                                        horizontal = Tokens.SpaceLg,
+                                        vertical = Tokens.SpaceMd
+                                    ),
+                                verticalAlignment = Alignment.CenterVertically
+                            ) {
+                                if (showHistory) {
+                                    Icon(
+                                        painter = painterResource(
+                                            R.drawable.ic_nav_history
+                                        ),
+                                        contentDescription = null,
+                                        tint = Tokens.TextSecondary,
+                                        modifier = Modifier
+                                            .size(Tokens.IconSizeSmall)
+                                    )
+                                } else {
+                                    Icon(
+                                        Icons.Filled.Search,
+                                        contentDescription = null,
+                                        tint = Tokens.TextSecondary,
+                                        modifier = Modifier
+                                            .size(Tokens.IconSizeSmall)
+                                    )
+                                }
+                                Spacer(Modifier.width(Tokens.SpaceMd))
+                                Text(
+                                    item,
+                                    color = Tokens.TextPrimary,
+                                    fontSize = Tokens.TextBody,
+                                    maxLines = 1,
+                                    overflow = TextOverflow.Ellipsis,
+                                    modifier = Modifier.weight(1f)
+                                )
+                                if (showHistory) {
+                                    IconButton(onClick = {
+                                        searchHistory = searchHistory
+                                            .filter { it != item }
+                                        SearchHistoryStore.save(
+                                            context, searchHistory
+                                        )
+                                    }) {
+                                        Icon(
+                                            Icons.Filled.Close,
+                                            contentDescription =
+                                                "Hapus riwayat $item",
+                                            tint = Tokens.TextSecondary,
+                                            modifier = Modifier
+                                                .size(Tokens.IconSizeSmall)
+                                        )
+                                    }
+                                }
+                            }
+                        }
+                    }
+                    Spacer(Modifier.height(Tokens.SpaceMd))
                 }
                 if (tab == AppTab.BERANDA) {
                 LazyRow(
@@ -708,6 +900,7 @@ fun STubeApp() {
 fun SearchPill(
     query: String,
     onQueryChange: (String) -> Unit,
+    onFocusChange: (Boolean) -> Unit,
     onSearch: () -> Unit,
     onClear: () -> Unit,
     modifier: Modifier = Modifier
@@ -729,6 +922,7 @@ fun SearchPill(
             onValueChange = onQueryChange,
             modifier = Modifier
                 .weight(1f)
+                .onFocusChanged { onFocusChange(it.isFocused) }
                 .padding(vertical = Tokens.SpaceMd),
             singleLine = true,
             textStyle = TextStyle(
