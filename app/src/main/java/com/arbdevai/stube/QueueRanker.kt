@@ -328,11 +328,18 @@ fun isVariantOf(title: String, currentTitle: String): Boolean {
             segA.second.intersect(segB.first).isNotEmpty()
         return straight || crossed
     }
-    // Tanpa hubung di salah satu judul: kata sebelum hubung
-    // judul lain tidak boleh jadi satu-satunya bukti bersama.
-    val artistTokens = tasteTokens(title.substringBefore(" - "))
-        .toSet() + tasteTokens(currentTitle.substringBefore(" - "))
-    return shared.any { it !in artistTokens }
+    // Satu judul berhubung, lain tidak ("DJ SAMPAI MENUTUP
+    // MATA FUNKOT" vs "SAMPAI MENUTUP MATA - ACHA..."):
+    // varian wajib berbagi kata di kedua segmen judul
+    // berhubung; berbagi segmen artis saja bukan varian.
+    val dashed = segA ?: segB
+    if (dashed != null) {
+        return shared.intersect(dashed.first).isNotEmpty() &&
+            shared.intersect(dashed.second).isNotEmpty()
+    }
+    // Keduanya tanpa hubung: >=2 kata inti bersama +
+    // kemiripan >=0,6 sudah cukup (kasus DJ varian viral).
+    return true
 }
 
 /** Kunci artis: teks sebelum " - " di judul, atau nama channel. */
