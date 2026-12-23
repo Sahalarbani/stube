@@ -574,3 +574,17 @@
   Keputusan user: tanpa flow tes panjang; branch CI hijau ->
   langsung rilis main sebagai versi terbaru jaga-jaga in-app
   update. Phone-proof dicatat BELUM.
+- v0.9.4 (2026-12-23): temuan HP v0.9.2 sesudah v0.9.3 rilis.
+  Berikutnya Nyambung bocor podcast posisi 1: audit code —
+  provisional pool tanpa related (personal/trending/daftar),
+  podcast tanpa penanda genre, durasi diabaikan. Perbaikan
+  generik tanpa blokir judul/channel: penanda TALK
+  (podcast/ngobrol/wawancara), hukuman durasi timpang
+  lagu vs >20 menit, gerbang Nyambung kandidat tanpa related
+  + kedekatan rendah. Unit test kasus screenshot. Kualitas:
+  preferensi Auto/manual tersimpan antar sesi (prefs
+  stube_player), Auto cap dari kecepatan resolve maks 720p,
+  manual dihormati, service tidak menimpa preferensi dari
+  item/pemulihan. Panel status bar = media controls Android
+  merender metadata kita (judul/artis/thumbnail terlebar dari
+  extractor), bukan UI YouTube. Phone-proof BELUM.
