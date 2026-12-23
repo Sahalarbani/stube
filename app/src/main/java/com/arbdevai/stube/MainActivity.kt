@@ -2255,6 +2255,8 @@ fun STubeApp() {
                         ChannelPage(
                             target = activeChannel,
                             resolvedUrl = activeChannelUrl,
+                            active = playlistItem == null ||
+                                channelAbovePlaylist,
                             onBack = {
                                 channelTarget = null
                                 channelResolvedUrl = null
@@ -2289,6 +2291,8 @@ fun STubeApp() {
                     ) {
                         PlaylistPage(
                             item = activePlaylist,
+                            active = channelTarget == null ||
+                                !channelAbovePlaylist,
                             onBack = { playlistItem = null },
                             onPlay = { detail, order, index ->
                                 playPlaylist(detail, order, index)

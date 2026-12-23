@@ -48,6 +48,22 @@ class ChannelIdentityTest {
     }
 
     @Test
+    fun legacyCDanUserKanonis() {
+        assertEquals(
+            "https://www.youtube.com/c/NamaChannel",
+            canonicalChannelUrl(
+                "https://www.youtube.com/c/NamaChannel/videos"
+            )
+        )
+        assertEquals(
+            "https://www.youtube.com/user/namachannel",
+            canonicalChannelUrl(
+                "https://www.youtube.com/user/namachannel"
+            )
+        )
+    }
+
+    @Test
     fun uploaderUrlAntreanTidakHilang() {
         val item = VideoItem(
             url = "https://www.youtube.com/watch?v=abc",

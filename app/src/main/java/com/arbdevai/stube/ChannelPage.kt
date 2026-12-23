@@ -79,6 +79,9 @@ private enum class ChannelTab(val label: String) {
 fun ChannelPage(
     target: ChannelTarget,
     resolvedUrl: String,
+    // false = tertutup PlaylistPage: state dipertahankan,
+    // tapi pagination tidak fetch dari lapisan tersembunyi.
+    active: Boolean,
     onBack: () -> Unit,
     onOpenVideo: (VideoItem, List<VideoItem>) -> Unit,
     onOpenPlaylist: (PlaylistItem) -> Unit
@@ -268,11 +271,12 @@ fun ChannelPage(
 
     // Pagination: satu request dalam penerbangan, muat saat
     // mendekati akhir, berhenti saat nextPage habis.
-    LaunchedEffect(gridState, tab, detail, playlists) {
+    LaunchedEffect(gridState, tab, detail, playlists, active) {
         snapshotFlow {
             gridState.layoutInfo.visibleItemsInfo
                 .lastOrNull()?.index ?: 0
         }.collect { last ->
+            if (!active) return@collect
             val total = gridState.layoutInfo.totalItemsCount
             val hasNext = if (tab == ChannelTab.VIDEO) {
                 detail?.videosNextPage != null
@@ -731,6 +735,8 @@ private fun EmptyText(message: String) {
 @Composable
 fun PlaylistPage(
     item: PlaylistItem,
+    // false = tertutup channel di atasnya: pagination berhenti.
+    active: Boolean,
     onBack: () -> Unit,
     onPlay: (PlaylistDetail, List<VideoItem>, Int) -> Unit,
     onChannelClick: (ChannelTarget) -> Unit
@@ -814,11 +820,12 @@ fun PlaylistPage(
         }
     }
 
-    LaunchedEffect(listState, detail) {
+    LaunchedEffect(listState, detail, active) {
         snapshotFlow {
             listState.layoutInfo.visibleItemsInfo
                 .lastOrNull()?.index ?: 0
         }.collect { last ->
+            if (!active) return@collect
             val total = listState.layoutInfo.totalItemsCount
             if (detail?.nextPage != null && total > 0 &&
                 last >= total - 4

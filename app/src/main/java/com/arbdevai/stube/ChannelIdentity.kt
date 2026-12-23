@@ -18,7 +18,7 @@ fun canonicalChannelUrl(raw: String?): String? {
     // youtube.com lain (/watch, /results) BUKAN channel dan
     // harus null agar jalur resolve-on-press yang bekerja.
     val legacy = Regex(
-        """youtube\\.com/((?:c|user)/[A-Za-z0-9_.-]+)"""
+        """youtube\.com/((?:c|user)/[A-Za-z0-9_.-]+)"""
     ).find(url)?.groupValues?.get(1)
     if (legacy != null) return "https://www.youtube.com/$legacy"
     return null

@@ -889,3 +889,21 @@
   Playlist tidak macet menunggu request basi (hasil basi tetap
   dibuang token generasi). Branch review/v0.11.0-channel-playlist
   CI dispatch sebelum merge main.
+  Branch CI run 51347537775 commit 04a55dc HIJAU (unit test +
+  build signed APK). Tambahan sebelum vonis merge roxmax:
+  regex legacy canonicalChannelUrl /c/ + /user/ diperbaiki
+  (raw string double-backslash tidak pernah match) + test;
+  pagination lapisan tertutup dimatikan (active flag
+  ChannelPage/PlaylistPage, state tetap dipertahankan).
+  BATASAN DISENGAJA v0.11.0: tumpukan hanya dua lapisan
+  channel+playlist; channel A -> playlist -> uploader B ->
+  back ke playlist -> back pulang, A tidak dipertahankan
+  (channelTarget tertimpa B). Stack sungguhan ditunda,
+  bukan keluhan tersembunyi. Saran ditunda: ukuran
+  thumbnail/banner/avatar terkecil-cukup, satu sumber
+  daftar (detail.videos vs state), cache detail playlist,
+  ekstrak test append/cap/guard kosong, semantik TalkBack
+  lapisan bawah. Dikerjakan dari saran: verified mati
+  dihapus, canonical persempit + test /watch /results /c/
+  /user/, cache juga key detail.url, Ikuti anti double-tap.
+  Phone-proof BELUM.
