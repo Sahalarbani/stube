@@ -279,8 +279,17 @@ class PersonalFeedTest {
         )
         val profile = buildTasteProfile(history, emptyList(), now)
         val candidates = (1..8).map {
-            item("slankvideo$it", "Slank Lagu Nomor $it Berbeda", "Slank")
-        } + item("lainvideo01", "Iwan Fals - Bento", "Iwan Fals")
+            item(
+                "slankvideo$it",
+                "Slank Lagu Unik Kata$it Berbeda Sekali",
+                "Slank"
+            )
+        } + listOf(
+            item("lainvideo01", "Iwan Fals - Bento", "Iwan Fals"),
+            item("lainvideo02", "Dewa 19 - Kangen", "Dewa 19"),
+            item("lainvideo03", "Padi - Kasih Tak Sampai", "Padi"),
+            item("lainvideo04", "Sheila On 7 - Dan", "Sheila On 7")
+        )
         val ranked = rankCandidates(candidates, profile) { null }
         val slankInTop5 = ranked.take(5).count { it.uploader == "Slank" }
         assertTrue("Slank di 5 teratas maks 3, dapat $slankInTop5",

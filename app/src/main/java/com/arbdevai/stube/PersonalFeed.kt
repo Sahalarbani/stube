@@ -65,8 +65,17 @@ fun tasteTokens(text: String): List<String> =
         .filter { it.length >= 3 && it !in StopWords }
 
 /** Inti judul untuk dedup varian lagu yang sama. */
-fun titleCoreTokens(title: String): Set<String> =
-    tasteTokens(title).toSet()
+fun titleCoreTokens(title: String): Set<String> {
+    val tokens = tasteTokens(title).toMutableSet()
+    // Varian penulisan terpisah ("SALAH KAH KITA") adalah inti
+    // yang sama dengan "SALAHKAH KITA"; gabungkan agar dedup kena.
+    if ("salah" in tokens && "kah" in tokens) {
+        tokens.remove("salah")
+        tokens.remove("kah")
+        tokens.add("salahkah")
+    }
+    return tokens
+}
 
 /**
  * Kemiripan inti judul 0..1 (containment: irisan / inti terkecil).
