@@ -31,8 +31,6 @@ import androidx.compose.foundation.text.KeyboardActions
 import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.filled.Close
-import androidx.compose.material.icons.filled.Fullscreen
-import androidx.compose.material.icons.filled.Pause
 import androidx.compose.material.icons.filled.PlayArrow
 import androidx.compose.material.icons.filled.Search
 import androidx.compose.material3.AlertDialog
@@ -62,6 +60,7 @@ import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.asImageBitmap
 import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.layout.ContentScale
+import androidx.compose.ui.res.painterResource
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.input.ImeAction
@@ -461,13 +460,21 @@ fun ExpandedPlayer(
                         .size(72.dp)
                         .background(Color.Black.copy(alpha = 0.45f), RoundedCornerShape(36.dp))
                 ) {
-                    Icon(
-                        if (state.isPlaying) Icons.Filled.Pause
-                        else Icons.Filled.PlayArrow,
-                        contentDescription = if (state.isPlaying) "Jeda" else "Putar",
-                        tint = Color.White,
-                        modifier = Modifier.size(42.dp)
-                    )
+                    if (state.isPlaying) {
+                        Icon(
+                            painterResource(R.drawable.ic_pause),
+                            contentDescription = "Jeda",
+                            tint = Color.White,
+                            modifier = Modifier.size(42.dp)
+                        )
+                    } else {
+                        Icon(
+                            Icons.Filled.PlayArrow,
+                            contentDescription = "Putar",
+                            tint = Color.White,
+                            modifier = Modifier.size(42.dp)
+                        )
+                    }
                 }
                 Row(
                     modifier = Modifier
@@ -479,7 +486,7 @@ fun ExpandedPlayer(
                     }
                     IconButton(onClick = onToggleFullscreen) {
                         Icon(
-                            Icons.Filled.Fullscreen,
+                            painterResource(R.drawable.ic_fullscreen),
                             contentDescription = "Layar penuh",
                             tint = Color.White
                         )
@@ -631,12 +638,19 @@ fun MiniPlayer(
                 )
             }
             IconButton(onClick = { PlayerController.togglePlayPause() }) {
-                Icon(
-                    if (state.isPlaying) Icons.Filled.Pause
-                    else Icons.Filled.PlayArrow,
-                    contentDescription = if (state.isPlaying) "Jeda" else "Putar",
-                    tint = Color.White
-                )
+                if (state.isPlaying) {
+                    Icon(
+                        painterResource(R.drawable.ic_pause),
+                        contentDescription = "Jeda",
+                        tint = Color.White
+                    )
+                } else {
+                    Icon(
+                        Icons.Filled.PlayArrow,
+                        contentDescription = "Putar",
+                        tint = Color.White
+                    )
+                }
             }
             IconButton(onClick = onClose) {
                 Icon(
