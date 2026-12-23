@@ -936,3 +936,32 @@
   Branch review/v0.11.1-fixes commit 5cbd7cc CI dispatch
   51349672158 HIJAU (unit test + build signed APK), vonis
   roxmax boleh merge/rilis setelah hijau terpenuhi.
+  Rilis main d87e057 CI 51350424490 HIJAU, asset
+  STube-v0.11.1.apk 38.974.188 byte terverifikasi
+  (https://github.com/Sahalarbani/stube/releases/tag/v0.11.1).
+  Catatan jujur: worker paralel sempat push main 3533e45
+  Release v0.11.1 CI 51350289611 hijau lebih dulu; commit
+  d87e057 di atasnya hanya menambah catatan STATE branch CI,
+  code sama, publish ulang sukses asset ukuran sama.
+  Phone-proof BELUM, tidak diinstall ke HP.
+- v0.12.0 RILIS A navbar+back LOKAL belum push (urutan roxmax
+  disetujui user 2026-12-23 21:18: A navbar+matriks back,
+  B guard bocor+refresh varian, C deskripsi, D komentar).
+  Gejala HP: di halaman channel klik Profil navbar tidak bisa
+  (navbar dirender di atas lapisan, tab berganti di bawahnya).
+  Navbar sekarang sembunyi saat channel/playlist terbuka
+  (BackPolicy.navbarVisible murni + test), miniplayer offset
+  mengikuti showNavbar yang sama. Matriks back resmi satu
+  tabel BackPolicy.decide + BackPolicyTest: dialog/sheet ->
+  fullscreen -> sheet player -> expanded mini -> search ->
+  channelResolving batal -> channelError tutup -> channel
+  di atas playlist -> playlist -> channel -> WebFeed
+  popup/goBack -> tab non-Beranda pulang Beranda (Riwayat
+  tidak lagi keluar aplikasi) -> Beranda keluar. Satu
+  BackHandler MainActivity mengikuti tabel; dialog/sheet
+  komponen menangani back jendelanya sendiri; WebFeed hanya
+  saat tanpa lapisan native. rememberSaveable tab/fullscreen/
+  channel/playlist (saver field primitif). Predictive back
+  opt-in manifest enableOnBackInvokedCallback (targetSdk 36,
+  belum klaim terbukti LineageOS 21 HP user). Phone-proof
+  BELUM: back channel mendarat tab asal sama.

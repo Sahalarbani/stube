@@ -79,6 +79,9 @@ import androidx.compose.runtime.getValue
 import androidx.compose.runtime.key
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.saveable.Saver
+import androidx.compose.runtime.saveable.listSaver
+import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.rememberUpdatedState
 import androidx.compose.runtime.setValue
@@ -286,6 +289,74 @@ private enum class AppTab(val label: String, val iconRes: Int, val webUrl: Strin
     PROFIL("Profil", R.drawable.ic_nav_person, WEB_TAB_PROFIL)
 }
 
+private val AppTabSaver: Saver<AppTab, String> = Saver(
+    save = { it.name },
+    restore = { name ->
+        AppTab.entries.firstOrNull { it.name == name }
+            ?: AppTab.BERANDA
+    }
+)
+
+private val ChannelTargetSaver: Saver<ChannelTarget?, Any> =
+    listSaver(
+        save = { target ->
+            if (target == null) {
+                emptyList()
+            } else {
+                listOf(
+                    target.name,
+                    target.avatar ?: "",
+                    target.url ?: "",
+                    target.sourceVideoUrl ?: ""
+                )
+            }
+        },
+        restore = { values ->
+            if (values.isEmpty()) {
+                null
+            } else {
+                ChannelTarget(
+                    name = values[0],
+                    avatar = values[1].ifBlank { null },
+                    url = values[2].ifBlank { null },
+                    sourceVideoUrl = values[3].ifBlank { null }
+                )
+            }
+        }
+    )
+
+private val PlaylistItemSaver: Saver<PlaylistItem?, Any> =
+    listSaver(
+        save = { item ->
+            if (item == null) {
+                emptyList()
+            } else {
+                listOf(
+                    item.url,
+                    item.title,
+                    item.thumbnail ?: "",
+                    item.streamCount.toString(),
+                    item.uploader,
+                    item.uploaderUrl ?: ""
+                )
+            }
+        },
+        restore = { values ->
+            if (values.isEmpty()) {
+                null
+            } else {
+                PlaylistItem(
+                    url = values[0],
+                    title = values[1],
+                    thumbnail = values[2].ifBlank { null },
+                    streamCount = values[3].toLongOrNull() ?: 0L,
+                    uploader = values[4],
+                    uploaderUrl = values[5].ifBlank { null }
+                )
+            }
+        }
+    )
+
 private val Categories = listOf(
     // Untukmu = Beranda personal dari database lokal (default).
     // Trending = jelajah umum lama, tetap ada, tidak dihapus diam-diam.
@@ -399,7 +470,7 @@ fun STubeApp() {
     var updateCheckStatus by remember { mutableStateOf<String?>(null) }
     var updateCheckFailed by remember { mutableStateOf(false) }
     var updateCheckJob by remember { mutableStateOf<Job?>(null) }
-    var fullscreen by remember { mutableStateOf(false) }
+    var fullscreen by rememberSaveable { mutableStateOf(false) }
     var category by remember { mutableStateOf(Categories.first()) }
     // Sesi aplikasi ini: minat sesaat dipisah dari profil jangka
     // panjang. Sumber daftar/putar dicatat sebagai sinyal selera.
@@ -407,7 +478,9 @@ fun STubeApp() {
     var listSource by remember { mutableStateOf(PlaySource.MANUAL) }
     var currentSource by remember { mutableStateOf(PlaySource.MANUAL) }
     var playStartedAt by remember { mutableStateOf(0L) }
-    var tab by remember { mutableStateOf(AppTab.BERANDA) }
+    var tab by rememberSaveable(stateSaver = AppTabSaver) {
+        mutableStateOf(AppTab.BERANDA)
+    }
     var webOpened by remember { mutableStateOf(false) }
     var lastWebTab by remember { mutableStateOf(AppTab.SARAN) }
     var webReloadSignal by remember { mutableStateOf(0) }
@@ -424,20 +497,27 @@ fun STubeApp() {
     // Halaman channel B + playlist (v0.11.0): overlay di atas
     // tab, miniplayer tetap dirender di atasnya, back bertingkat
     // playlist -> channel -> asal.
-    var channelTarget by remember {
+    var channelTarget by rememberSaveable(
+        stateSaver = ChannelTargetSaver
+    ) {
         mutableStateOf<ChannelTarget?>(null)
     }
-    var channelResolvedUrl by remember {
+    var channelResolvedUrl by rememberSaveable {
         mutableStateOf<String?>(null)
     }
     var channelResolving by remember { mutableStateOf(false) }
+    var channelJob by remember { mutableStateOf<Job?>(null) }
     var channelError by remember { mutableStateOf<String?>(null) }
-    var playlistItem by remember {
+    var playlistItem by rememberSaveable(
+        stateSaver = PlaylistItemSaver
+    ) {
         mutableStateOf<PlaylistItem?>(null)
     }
     // Channel dibuka dari detail playlist = lapisan DI ATAS
     // playlist; back mengembalikan ke playlist, bukan pulang.
-    var channelAbovePlaylist by remember { mutableStateOf(false) }
+    var channelAbovePlaylist by rememberSaveable {
+        mutableStateOf(false)
+    }
     // Antrean manual playlist: TIDAK di-rerank ranker,
     // autoplay lanjut urutan sampai habis lalu berhenti.
     var manualQueueTitle by remember {
@@ -453,7 +533,15 @@ fun STubeApp() {
     var manualGeneration by remember { mutableStateOf(0) }
     var historyRefreshing by remember { mutableStateOf(false) }
     val imeBottom = WindowInsets.ime.getBottom(LocalDensity.current)
-    val showNavbar = !fullscreen && imeBottom == 0
+    val showNavbar = BackPolicy.navbarVisible(
+        fullscreen = fullscreen,
+        keyboardOpen = imeBottom != 0,
+        searchOpen = searchOpen,
+        playerExpanded =
+            playerState.mode == PlayerMode.EXPANDED,
+        channelOpen = channelTarget != null,
+        playlistOpen = playlistItem != null
+    )
 
     // Pemuatan daftar (hotfix v0.8.1/v0.8.2): cache tampil
     // SEGERA sambil refresh di belakang; tanpa cache skeleton
@@ -1274,7 +1362,7 @@ fun STubeApp() {
             return
         }
         channelResolving = true
-        scope.launch {
+        channelJob = scope.launch {
             try {
                 val resolved = ExtractorRepo.resolve(source)
                 val url = canonicalChannelUrl(resolved.uploaderUrl)
@@ -1299,6 +1387,7 @@ fun STubeApp() {
                     (e.message ?: "sebab tidak diketahui")
             } finally {
                 channelResolving = false
+                channelJob = null
             }
         }
     }
@@ -1797,50 +1886,87 @@ fun STubeApp() {
         startQueueBuild(adopted, remaining)
     }
 
-    // Inti permintaan user: kembali saat video jalan = menyusut jadi
-    // miniplayer, bukan keluar aplikasi.
-    BackHandler(
-        enabled = searchOpen &&
-            playerState.mode != PlayerMode.EXPANDED
-    ) {
-        searchOpen = false
-    }
-
-    // Back bertingkat mengikuti lapisan teratas: channel di
-    // atas playlist ditutup dulu, lalu playlist, lalu channel.
-    BackHandler(
-        enabled = channelAbovePlaylist &&
-            channelTarget != null &&
-            playerState.mode != PlayerMode.EXPANDED
-    ) {
-        channelTarget = null
-        channelResolvedUrl = null
-        channelAbovePlaylist = false
-    }
-    BackHandler(
-        enabled = !channelAbovePlaylist &&
-            playlistItem != null &&
-            playerState.mode != PlayerMode.EXPANDED
-    ) {
-        playlistItem = null
-    }
-    BackHandler(
-        enabled = playlistItem == null &&
-            channelTarget != null &&
-            playerState.mode != PlayerMode.EXPANDED
-    ) {
-        channelTarget = null
-        channelResolvedUrl = null
-        channelAbovePlaylist = false
-    }
-
-    BackHandler(enabled = playerState.mode == PlayerMode.EXPANDED) {
-        if (fullscreen) {
-            fullscreen = false
-            (context as? Activity)?.requestedOrientation =
+    // Matriks back resmi (BackPolicy murni + test): satu
+    // handler mengikuti tabel, bukan handler per lapisan
+    // yang urutannya bergantung registrasi. Dialog/sheet
+    // komponen (AlertDialog/ModalBottomSheet kualitas)
+    // menangani back-nya sendiri di jendelanya; aksi
+    // CLOSE_DIALOG_OR_SHEET/CLOSE_PLAYER_SHEET di tabel
+    // untuk sheet komentar tahap berikut. WebFeed menangani
+    // popup/goBack di dalam WebView hanya saat tidak ada
+    // lapisan native di atasnya (backEnabled di bawah).
+    // Fullscreen dipulihkan rememberSaveable sesudah recreate
+    // wajib memulihkan orientasi juga (konfirmasi roxmax):
+    // state true dengan orientasi portrait = layout salah
+    // sampai user menekan back.
+    LaunchedEffect(fullscreen) {
+        (context as? Activity)?.requestedOrientation =
+            if (fullscreen) {
+                ActivityInfo.SCREEN_ORIENTATION_SENSOR_LANDSCAPE
+            } else {
                 ActivityInfo.SCREEN_ORIENTATION_PORTRAIT
-        } else {
-            PlayerController.setMode(PlayerMode.MINI)
+            }
+    }
+
+    val backAction = BackPolicy.decide(
+        BackState(
+            dialogOpen = settingsOpen || update != null ||
+                updateCheckStatus != null ||
+                (tab != AppTab.BERANDA && error != null),
+            fullscreen = fullscreen,
+            playerExpanded =
+                playerState.mode == PlayerMode.EXPANDED,
+            searchOpen = searchOpen,
+            channelResolving = channelResolving,
+            channelErrorOpen = channelError != null,
+            channelAbovePlaylist = channelAbovePlaylist,
+            channelOpen = channelTarget != null,
+            playlistOpen = playlistItem != null,
+            webTabActive = tab.webUrl != null,
+            homeTabActive = tab == AppTab.BERANDA
+        )
+    )
+    BackHandler(
+        enabled = backAction != BackAction.EXIT_APP &&
+            backAction != BackAction.CLOSE_DIALOG_OR_SHEET &&
+            backAction != BackAction.CLOSE_PLAYER_SHEET &&
+            backAction != BackAction.CLOSE_WEB_POPUP &&
+            backAction != BackAction.WEB_GO_BACK &&
+            // Tab web tanpa lapisan: WebFeed yang memutuskan
+            // popup/goBack/pulang Beranda dari keadaan WebView.
+            !(tab.webUrl != null &&
+                backAction == BackAction.GO_HOME_TAB &&
+                channelTarget == null && playlistItem == null &&
+                !searchOpen && !channelResolving &&
+                channelError == null)
+    ) {
+        when (backAction) {
+            BackAction.EXIT_FULLSCREEN -> {
+                fullscreen = false
+                (context as? Activity)?.requestedOrientation =
+                    ActivityInfo.SCREEN_ORIENTATION_PORTRAIT
+            }
+            BackAction.MINIMIZE_PLAYER ->
+                PlayerController.setMode(PlayerMode.MINI)
+            BackAction.CLOSE_SEARCH -> searchOpen = false
+            BackAction.CANCEL_CHANNEL_RESOLVING -> {
+                channelJob?.cancel()
+                channelJob = null
+                channelResolving = false
+                channelAbovePlaylist = playlistItem != null &&
+                    channelTarget != null && channelAbovePlaylist
+            }
+            BackAction.CLOSE_CHANNEL_ERROR ->
+                channelError = null
+            BackAction.CLOSE_CHANNEL_ABOVE_PLAYLIST,
+            BackAction.CLOSE_CHANNEL -> {
+                channelTarget = null
+                channelResolvedUrl = null
+                channelAbovePlaylist = false
+            }
+            BackAction.CLOSE_PLAYLIST -> playlistItem = null
+            BackAction.GO_HOME_TAB -> tab = AppTab.BERANDA
+            else -> Unit
         }
     }
 
@@ -1939,6 +2065,13 @@ fun STubeApp() {
                         paused = playerState.mode == PlayerMode.EXPANDED,
                         backEnabled = tab.webUrl != null &&
                             !searchOpen &&
+                            channelTarget == null &&
+                            playlistItem == null &&
+                            !channelResolving &&
+                            channelError == null &&
+                            settingsOpen.not() &&
+                            update == null &&
+                            updateCheckStatus == null &&
                             playerState.mode != PlayerMode.EXPANDED,
                         onWatchVideo = { openVideoId(it) },
                         onExit = { tab = AppTab.BERANDA },
@@ -2496,8 +2629,7 @@ fun STubeApp() {
             )
         }
 
-        if (showNavbar && !searchOpen &&
-            playerState.mode != PlayerMode.EXPANDED) {
+        if (showNavbar) {
         BottomNavbar(
             selected = tab,
             onSelect = { picked ->
