@@ -10,14 +10,22 @@ import androidx.compose.ui.unit.sp
  * Fake glass: permukaan translucent + border tipis terang + gradasi latar.
  * Tanpa realtime blur agar tetap ringan di Helio G35 / 4 GB.
  * Semua ukuran UI mengambil dari sini; jangan sebar nilai hardcoded.
+ *
+ * Glass NETRAL (pilihan user 2026-12-23, v0.6.1): semua permukaan
+ * abu netral R=G=B tanpa hue. Gradasi ungu->teal lama membuat glass
+ * putih translucent ikut keungu-unguan; sekarang satu-satunya warna
+ * adalah aksen merah STube (palet avatar channel tetap berwarna
+ * sebagai identitas).
  */
 object Tokens {
     // Warna
     val Accent = Color(0xFFFF0033)
+    val Background = Color(0xFF0A0A0A)
+    val Surface = Color(0xFF161616)
     val TextPrimary = Color.White
-    val TextSecondary = Color(0xFFB8B8C4)
+    val TextSecondary = Color(0xFFB8B8B8)
     val GlassFill = Color.White.copy(alpha = 0.07f)
-    val GlassFillStrong = Color(0xFF282832).copy(alpha = 0.88f)
+    val GlassFillStrong = Color(0xFF262626).copy(alpha = 0.88f)
     val GlassBorder = Color.White.copy(alpha = 0.14f)
     val ThumbPlaceholder = Color.White.copy(alpha = 0.08f)
     val BadgeScrim = Color.Black.copy(alpha = 0.75f)
@@ -26,7 +34,7 @@ object Tokens {
     val TrackInactive = Color.White.copy(alpha = 0.25f)
 
     val BackgroundBrush: Brush = Brush.verticalGradient(
-        listOf(Color(0xFF1A1030), Color(0xFF0B0B14), Color(0xFF06202A))
+        listOf(Color(0xFF161616), Color(0xFF101010), Color(0xFF0A0A0A))
     )
 
     // Palet avatar inisial channel (deterministik dari nama channel).

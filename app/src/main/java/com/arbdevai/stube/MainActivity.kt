@@ -126,8 +126,8 @@ class MainActivity : ComponentActivity() {
             MaterialTheme(
                 colorScheme = darkColorScheme(
                     primary = Tokens.Accent,
-                    background = Color(0xFF0B0B14),
-                    surface = Color(0xFF16161F),
+                    background = Tokens.Background,
+                    surface = Tokens.Surface,
                     onBackground = Color.White,
                     onSurface = Color.White
                 )

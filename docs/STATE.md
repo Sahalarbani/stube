@@ -131,3 +131,15 @@
   overlay video + Coba lagi (PlayerController.retry). Live tetap
   badge + "Siaran langsung" tanpa seek bar. Ikon prev/next/
   settings/replay vector drawable sendiri.
+- v0.6.1 (2026-12-23): glass NETRAL pilihan user ("kok warna
+  glasnya gak netral ya kek ke ungu unguan"). Akar: BackgroundBrush
+  gradasi ungu 0xFF1A1030 -> 0xFF0B0B14 -> teal 0xFF06202A, glass
+  putih translucent di atasnya ikut ungu; GlassFillStrong 0xFF282832
+  dan TextSecondary 0xFFB8B8C4 kebiruan; colorScheme MainActivity
+  background/surface hardcoded kebiruan. Sekarang semua permukaan
+  abu netral R=G=B: gradasi #161616 -> #101010 -> #0A0A0A,
+  GlassFillStrong #262626 alpha 0.88, TextSecondary #B8B8B8, token
+  baru Background #0A0A0A / Surface #161616 dipakai colorScheme.
+  Audit hex seluruh kt+res: warna non-netral tersisa hanya Accent
+  merah 0xFFFF0033, Error merah muda, palet avatar channel.
+  Layout/fitur/player tidak diubah.
