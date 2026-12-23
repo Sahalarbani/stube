@@ -412,6 +412,13 @@ class QueueRankerTest {
                 "SAMPAI MENUTUP MATA ACHA SEPTRIASA"
             )
         )
+        // Lagu berbeda artis sama bukan varian.
+        assertFalse(
+            isVariantOf("Dewa 19 - Pupus", "Dewa 19 - Kangen")
+        )
+        assertFalse(
+            isVariantOf("Slank - Virus", "Slank - Terlalu Manis")
+        )
         // Part 2 boleh langsung jadi Berikutnya pertama.
         val current = item(
             "Cerita Horor Gunung Salak Part 1", "Channel Horor"

@@ -81,6 +81,14 @@ object QueueLimits {
     const val VARIANT_MIN_INDEX = 5
     const val MAX_VARIANT = 1
 
+    /**
+     * Reserve ketat sebanyak ini sudah cukup untuk autoplay
+     * (antrean dibangun ulang tiap video); pelonggaran hanya
+     * bila reserve di bawah ini = benar-benar terdesak, bukan
+     * sekadar belum penuh 20.
+     */
+    const val MIN_RESERVE_BEFORE_RELAX = 3
+
     /** Umur maks cache trending untuk antrean: 3 jam. */
     const val TRENDING_CACHE_MAX_AGE_MS = 3L * 60 * 60 * 1000
 }
@@ -239,9 +247,13 @@ fun effectiveSimilarity(
 }
 
 /**
- * Varian lagu yang sama dengan [currentTitle]: inti judul sangat
- * mirip (genre/format sudah jadi stopword, jadi DJ/FUNKOT/BOOTLEG
- * varian tetap kena). Part berbeda bukan varian.
+ * Varian lagu yang sama dengan [currentTitle]: berbagi minimal
+ * 2 kata inti judul lagu dan kemiripan inti >= 0,6 (genre/format
+ * sudah jadi stopword, jadi DJ/FUNKOT/BOOTLEG varian tetap
+ * kena). Syarat 2 kata bersama penting: lagu BERBEDA dari artis
+ * sama ("Dewa 19 - Pupus" vs "Dewa 19 - Kangen") berbagi 1 kata
+ * artis dengan kemiripan 0,5 dan BUKAN varian (bukti CI
+ * 51304311100). Part berbeda juga bukan varian.
  */
 fun isVariantOf(title: String, currentTitle: String): Boolean {
     if (title.isBlank() || currentTitle.isBlank()) return false
@@ -251,7 +263,8 @@ fun isVariantOf(title: String, currentTitle: String): Boolean {
     val coreA = titleCoreTokens(title)
     val coreB = titleCoreTokens(currentTitle)
     if (coreA.isEmpty() || coreB.isEmpty()) return false
-    return coreSimilarity(coreA, coreB) >= 0.45
+    val shared = coreA.intersect(coreB).size
+    return shared >= 2 && coreSimilarity(coreA, coreB) >= 0.6
 }
 
 /** Kunci artis: teks sebelum " - " di judul, atau nama channel. */
@@ -402,7 +415,8 @@ fun rankQueue(
             core.isNotEmpty() && currentCore.isNotEmpty() &&
             !(part != null && currentPart != null &&
                 part != currentPart) &&
-            coreSimilarity(core, currentCore) >= 0.45
+            core.intersect(currentCore).size >= 2 &&
+            coreSimilarity(core, currentCore) >= 0.6
         return Entry(
             video = candidate.video,
             order = order,
@@ -534,12 +548,21 @@ fun rankQueue(
     fill(QueueLimits.DISPLAY_SIZE, level = 0)
     val displayCount = selected.size
 
-    // Reserve: pelonggaran bertingkat hanya saat terdesak,
-    // channel dulu, artis/topik, varian lagu terakhir.
+    // Reserve: isi ketat dulu sebanyak yang bisa. Pelonggaran
+    // bertingkat HANYA saat terdesak (reserve ketat di bawah
+    // batas minimum), berurutan channel -> artis/topik ->
+    // varian lagu terakhir. Reserve belum penuh 20 bukan alasan
+    // melonggarkan (bukti CI 51304311100: varian kedua lolos).
     val reserveTarget = displayCount + QueueLimits.RESERVE_SIZE
+    fill(reserveTarget, level = 0)
     var relaxationUsed = 0
-    for (level in 0..3) {
-        if (selected.size >= reserveTarget || pool.isEmpty()) break
+    for (level in 1..3) {
+        val reserveCount = selected.size - displayCount
+        if (reserveCount >= QueueLimits.MIN_RESERVE_BEFORE_RELAX ||
+            selected.size >= reserveTarget || pool.isEmpty()
+        ) {
+            break
+        }
         val taken = fill(reserveTarget, level)
         if (taken > 0 && level > relaxationUsed) relaxationUsed = level
     }

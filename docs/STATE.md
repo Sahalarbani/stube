@@ -295,3 +295,8 @@
   overload plus(Iterable) -> List<Any> (2 instans SessionSignals).
   Perbaikan listOf(...) di kedua instans; pola: tambah elemen
   koleksi ke list koleksi selalu bungkus listOf.
+  CI 51304311100 merah 2/37 test: (1) pelonggaran reserve jalan
+  hanya karena reserve belum penuh 20 -> varian kedua lolos;
+  sekarang pelonggaran hanya bila reserve ketat < 3. (2) Lagu
+  beda artis sama kehitung varian (inti 2 kata, mirip 0,5);
+  varian sekarang wajib >=2 kata inti bersama + mirip >=0,6.
