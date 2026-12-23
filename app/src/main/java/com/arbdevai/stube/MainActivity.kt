@@ -833,6 +833,25 @@ fun STubeApp() {
                     )
                 }
             }
+            val jobs = mutableListOf<kotlinx.coroutines.Deferred<
+                Triple<String, List<VideoItem>?, RelatedSource>>>()
+            jobs += sourceScope.async {
+                val outcome = fetchCurrentRelated()
+                Log.i(
+                    "STubeQueue",
+                    "related sumber=" +
+                        outcome.source.name.lowercase() +
+                        " waktuDariKlik=" +
+                        (System.currentTimeMillis() - clickAtMs) +
+                        "ms jumlah=${outcome.items.size} " +
+                        "percobaan=${outcome.attempts}"
+                )
+                Triple(
+                    "related",
+                    outcome.items.ifEmpty { null },
+                    outcome.source
+                )
+            }
             if (trendingFresh.isEmpty()) {
                 jobs += sourceScope.async {
                     val fetched = try {
