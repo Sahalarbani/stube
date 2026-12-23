@@ -4,6 +4,7 @@ import android.app.PendingIntent
 import android.content.Context
 import android.content.Intent
 import androidx.core.net.toUri
+import androidx.media3.common.C
 import androidx.media3.common.MediaItem
 import androidx.media3.common.MediaMetadata
 import androidx.media3.common.Player
@@ -31,7 +32,11 @@ data class PlayerUiState(
     val positionMs: Long = 0,
     val durationMs: Long = 0,
     val buffering: Boolean = false,
-    val error: String? = null
+    val error: String? = null,
+    val url: String = "",
+    val viewCount: Long = 0,
+    val isLive: Boolean = false,
+    val uploaderAvatar: String? = null
 )
 
 /**
@@ -58,7 +63,18 @@ object PlayerController {
             override fun onPlaybackStateChanged(playbackState: Int) {
                 _state.value = _state.value.copy(
                     buffering = playbackState == Player.STATE_BUFFERING,
-                    durationMs = created.duration.coerceAtLeast(0)
+                    durationMs = knownDurationMs(created),
+                    isLive = _state.value.isLive || created.isCurrentMediaItemLive
+                )
+            }
+
+            override fun onTimelineChanged(
+                timeline: androidx.media3.common.Timeline,
+                reason: Int
+            ) {
+                _state.value = _state.value.copy(
+                    durationMs = knownDurationMs(created),
+                    isLive = _state.value.isLive || created.isCurrentMediaItemLive
                 )
             }
 
@@ -75,6 +91,11 @@ object PlayerController {
 
     fun currentPlayer(): ExoPlayer? = player
 
+    // Live / belum siap: exo.duration == C.TIME_UNSET. Jangan dipaksa 0
+    // lalu ditampilkan sebagai 0:00; UI memakai isLive untuk badge LIVE.
+    private fun knownDurationMs(exo: ExoPlayer): Long =
+        if (exo.duration == C.TIME_UNSET) 0 else exo.duration.coerceAtLeast(0)
+
     fun play(context: Context, video: ResolvedVideo) {
         resolved = video
         val quality = video.qualities.firstOrNull { it.height <= 720 }
@@ -87,7 +108,11 @@ object PlayerController {
             qualities = video.qualities,
             quality = quality,
             extractionMs = video.extractionMs,
-            buffering = true
+            buffering = true,
+            url = video.url,
+            viewCount = video.viewCount,
+            isLive = video.isLive,
+            uploaderAvatar = video.uploaderAvatar
         )
         context.startService(Intent(context, PlaybackService::class.java))
         val exo = ensurePlayer(context)
@@ -149,8 +174,9 @@ object PlayerController {
 
     fun seekBy(deltaMs: Long) {
         val exo = player ?: return
-        val target = (exo.currentPosition + deltaMs)
-            .coerceIn(0, exo.duration.coerceAtLeast(0))
+        val duration = knownDurationMs(exo)
+        if (duration <= 0) return
+        val target = (exo.currentPosition + deltaMs).coerceIn(0, duration)
         exo.seekTo(target)
     }
 
@@ -162,8 +188,9 @@ object PlayerController {
         val exo = player ?: return
         _state.value = _state.value.copy(
             positionMs = exo.currentPosition.coerceAtLeast(0),
-            durationMs = exo.duration.coerceAtLeast(0),
-            isPlaying = exo.isPlaying
+            durationMs = knownDurationMs(exo),
+            isPlaying = exo.isPlaying,
+            isLive = _state.value.isLive || exo.isCurrentMediaItemLive
         )
     }
 

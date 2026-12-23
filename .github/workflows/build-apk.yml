@@ -93,6 +93,6 @@ jobs:
           name: STube ${{ steps.check_release.outputs.tag }}
           body: |
             Prototipe STube: player native extractor + Media3, miniplayer,
-            background/layar mati, tanpa iklan, pilihan kualitas nyata.
+            background/layar mati, tanpa iklan, pilihan kualitas nyata, UI glass modern.
             Login akun Google bukan scope prototipe.
           files: release-assets/*.apk

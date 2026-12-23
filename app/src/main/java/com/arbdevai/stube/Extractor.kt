@@ -15,6 +15,7 @@ import org.schabi.newpipe.extractor.localization.ContentCountry
 import org.schabi.newpipe.extractor.localization.Localization
 import org.schabi.newpipe.extractor.stream.StreamInfo
 import org.schabi.newpipe.extractor.stream.StreamInfoItem
+import org.schabi.newpipe.extractor.stream.StreamType
 import java.util.concurrent.TimeUnit
 
 data class VideoItem(
@@ -23,7 +24,9 @@ data class VideoItem(
     val uploader: String,
     val durationSec: Long,
     val viewCount: Long,
-    val thumbnail: String?
+    val thumbnail: String?,
+    val isLive: Boolean = false,
+    val uploaderAvatar: String? = null
 )
 
 data class QualityOption(
@@ -34,12 +37,16 @@ data class QualityOption(
 )
 
 data class ResolvedVideo(
+    val url: String,
     val title: String,
     val uploader: String,
     val durationSec: Long,
     val thumbnail: String?,
     val qualities: List<QualityOption>,
-    val extractionMs: Long
+    val extractionMs: Long,
+    val viewCount: Long = 0,
+    val isLive: Boolean = false,
+    val uploaderAvatar: String? = null
 )
 
 private class OkHttpDownloader : Downloader() {
@@ -106,7 +113,9 @@ object ExtractorRepo {
         uploader = uploaderName ?: "",
         durationSec = duration,
         viewCount = viewCount,
-        thumbnail = thumbnails.maxByOrNull { it.width }?.url
+        thumbnail = thumbnails.maxByOrNull { it.width }?.url,
+        isLive = streamType == StreamType.LIVE_STREAM,
+        uploaderAvatar = uploaderAvatars.maxByOrNull { it.width }?.url
     )
 
     suspend fun trending(): List<VideoItem> = withContext(Dispatchers.IO) {
@@ -172,12 +181,16 @@ object ExtractorRepo {
         check(qualities.isNotEmpty()) { "Tidak ada stream yang bisa diputar" }
 
         ResolvedVideo(
+            url = url,
             title = info.name,
             uploader = info.uploaderName ?: "",
             durationSec = info.duration,
             thumbnail = info.thumbnails.maxByOrNull { it.width }?.url,
             qualities = qualities,
-            extractionMs = elapsed
+            extractionMs = elapsed,
+            viewCount = info.viewCount,
+            isLive = info.streamType == StreamType.LIVE_STREAM,
+            uploaderAvatar = info.uploaderAvatars.maxByOrNull { it.width }?.url
         )
     }
 }

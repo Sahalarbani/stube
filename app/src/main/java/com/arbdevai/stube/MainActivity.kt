@@ -1,32 +1,46 @@
 package com.arbdevai.stube
 
 import android.app.Activity
+import android.content.Intent
 import android.content.pm.ActivityInfo
 import android.graphics.BitmapFactory
 import android.os.Bundle
 import androidx.activity.ComponentActivity
 import androidx.activity.compose.BackHandler
 import androidx.activity.compose.setContent
+import androidx.compose.animation.core.RepeatMode
+import androidx.compose.animation.core.animateFloat
+import androidx.compose.animation.core.infiniteRepeatable
+import androidx.compose.animation.core.rememberInfiniteTransition
+import androidx.compose.animation.core.tween
 import androidx.compose.foundation.Image
 import androidx.compose.foundation.background
+import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.gestures.detectDragGestures
 import androidx.compose.foundation.gestures.detectTapGestures
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.aspectRatio
 import androidx.compose.foundation.layout.fillMaxSize
+import androidx.compose.foundation.layout.fillMaxHeight
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.navigationBarsPadding
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
+import androidx.compose.foundation.layout.statusBarsPadding
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.lazy.LazyColumn
+import androidx.compose.foundation.lazy.LazyRow
 import androidx.compose.foundation.lazy.items
+import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.foundation.text.BasicTextField
 import androidx.compose.foundation.text.KeyboardActions
 import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.material.icons.Icons
@@ -38,14 +52,12 @@ import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
 import androidx.compose.material3.MaterialTheme
-import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.Slider
-import androidx.compose.material3.Surface
+import androidx.compose.material3.SliderDefaults
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.material3.darkColorScheme
 import androidx.compose.runtime.Composable
-import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
@@ -57,17 +69,18 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.SolidColor
 import androidx.compose.ui.graphics.asImageBitmap
 import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.layout.ContentScale
-import androidx.compose.ui.res.painterResource
 import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.res.painterResource
+import androidx.compose.ui.text.TextStyle
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.input.ImeAction
 import androidx.compose.ui.text.style.TextOverflow
-import androidx.compose.ui.unit.dp
-import androidx.compose.ui.unit.sp
 import androidx.compose.ui.viewinterop.AndroidView
+import androidx.media3.ui.AspectRatioFrameLayout
 import androidx.media3.ui.PlayerView
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.delay
@@ -87,16 +100,17 @@ class MainActivity : ComponentActivity() {
         setContent {
             MaterialTheme(
                 colorScheme = darkColorScheme(
-                    primary = Color(0xFFFF0033),
-                    background = Color(0xFF0F0F0F),
-                    surface = Color(0xFF1A1A1A),
+                    primary = Tokens.Accent,
+                    background = Color(0xFF0B0B14),
+                    surface = Color(0xFF16161F),
                     onBackground = Color.White,
                     onSurface = Color.White
                 )
             ) {
-                Surface(
-                    modifier = Modifier.fillMaxSize(),
-                    color = MaterialTheme.colorScheme.background
+                Box(
+                    modifier = Modifier
+                        .fillMaxSize()
+                        .background(Tokens.BackgroundBrush)
                 ) {
                     STubeApp()
                 }
@@ -104,6 +118,17 @@ class MainActivity : ComponentActivity() {
         }
     }
 }
+
+private data class Category(val label: String, val query: String?)
+
+private val Categories = listOf(
+    Category("Semua", null),
+    Category("Musik", "musik indonesia terbaru"),
+    Category("Game", "gameplay indonesia"),
+    Category("Live", "live streaming indonesia"),
+    Category("Berita", "berita hari ini"),
+    Category("Komedi", "komedi indonesia")
+)
 
 @Composable
 fun STubeApp() {
@@ -118,6 +143,7 @@ fun STubeApp() {
     var opening by remember { mutableStateOf(false) }
     var update by remember { mutableStateOf<UpdateInfo?>(null) }
     var fullscreen by remember { mutableStateOf(false) }
+    var category by remember { mutableStateOf(Categories.first()) }
 
     fun load(block: suspend () -> List<VideoItem>) {
         loading = true
@@ -131,6 +157,28 @@ fun STubeApp() {
                 loading = false
             }
         }
+    }
+
+    fun open(video: VideoItem) {
+        if (opening) return
+        opening = true
+        scope.launch {
+            try {
+                val resolved = ExtractorRepo.resolve(video.url)
+                PlayerController.play(context, resolved)
+            } catch (e: Exception) {
+                error = "Gagal membuka video: ${e.message}"
+            } finally {
+                opening = false
+            }
+        }
+    }
+
+    fun submitSearch() {
+        val q = query.trim()
+        if (q.isBlank()) return
+        category = Categories.first()
+        load { ExtractorRepo.search(q) }
     }
 
     LaunchedEffect(Unit) {
@@ -159,89 +207,133 @@ fun STubeApp() {
     }
 
     Box(modifier = Modifier.fillMaxSize()) {
-        Column(modifier = Modifier.fillMaxSize()) {
+        Column(
+            modifier = Modifier
+                .fillMaxSize()
+                .statusBarsPadding()
+        ) {
             if (!fullscreen) {
                 Row(
                     modifier = Modifier
                         .fillMaxWidth()
-                        .padding(horizontal = 16.dp, vertical = 10.dp),
+                        .padding(
+                            horizontal = Tokens.ScreenMargin,
+                            vertical = Tokens.SpaceMd
+                        ),
                     verticalAlignment = Alignment.CenterVertically
                 ) {
                     Text(
                         "STube",
-                        fontSize = 22.sp,
+                        fontSize = Tokens.TextLogo,
                         fontWeight = FontWeight.Bold,
-                        color = Color(0xFFFF0033)
+                        color = Tokens.Accent
                     )
-                    Spacer(Modifier.width(12.dp))
-                    OutlinedTextField(
-                        value = query,
-                        onValueChange = { query = it },
-                        modifier = Modifier.weight(1f),
-                        singleLine = true,
-                        placeholder = { Text("Cari video") },
-                        trailingIcon = {
-                            IconButton(onClick = {
-                                if (query.isNotBlank()) {
-                                    load { ExtractorRepo.search(query.trim()) }
-                                }
-                            }) {
-                                Icon(Icons.Filled.Search, contentDescription = "Cari")
-                            }
+                    Spacer(Modifier.width(Tokens.SpaceMd))
+                    SearchPill(
+                        query = query,
+                        onQueryChange = { query = it },
+                        onSearch = { submitSearch() },
+                        onClear = {
+                            query = ""
+                            category = Categories.first()
+                            load { ExtractorRepo.trending() }
                         },
-                        keyboardOptions = KeyboardOptions(imeAction = ImeAction.Search),
-                        keyboardActions = KeyboardActions(onSearch = {
-                            if (query.isNotBlank()) {
-                                load { ExtractorRepo.search(query.trim()) }
-                            }
-                        })
+                        modifier = Modifier.weight(1f)
                     )
                 }
+                LazyRow(
+                    contentPadding = PaddingValues(horizontal = Tokens.ScreenMargin),
+                    horizontalArrangement = Arrangement.spacedBy(Tokens.SpaceSm)
+                ) {
+                    items(Categories, key = { it.label }) { item ->
+                        CategoryChip(
+                            label = item.label,
+                            selected = item == category
+                        ) {
+                            category = item
+                            query = ""
+                            val q = item.query
+                            if (q == null) {
+                                load { ExtractorRepo.trending() }
+                            } else {
+                                load { ExtractorRepo.search(q) }
+                            }
+                        }
+                    }
+                }
+                Spacer(Modifier.height(Tokens.SpaceMd))
             }
 
             Box(modifier = Modifier.weight(1f)) {
                 when {
-                    loading -> CircularProgressIndicator(
-                        modifier = Modifier.align(Alignment.Center)
-                    )
+                    loading -> SkeletonList()
                     error != null -> Column(
-                        modifier = Modifier.align(Alignment.Center),
+                        modifier = Modifier
+                            .align(Alignment.Center)
+                            .padding(Tokens.SpaceLg),
                         horizontalAlignment = Alignment.CenterHorizontally
                     ) {
-                        Text(error ?: "", color = Color.White)
-                        TextButton(onClick = { load { ExtractorRepo.trending() } }) {
-                            Text("Coba lagi")
+                        Text(
+                            error ?: "",
+                            color = Tokens.TextPrimary,
+                            fontSize = Tokens.TextBody
+                        )
+                        TextButton(onClick = {
+                            category = Categories.first()
+                            load { ExtractorRepo.trending() }
+                        }) {
+                            Text("Coba lagi", color = Tokens.Accent)
                         }
                     }
+                    videos.isEmpty() -> Text(
+                        "Tidak ada video ditemukan",
+                        color = Tokens.TextSecondary,
+                        fontSize = Tokens.TextBody,
+                        modifier = Modifier.align(Alignment.Center)
+                    )
                     else -> LazyColumn(
                         modifier = Modifier.fillMaxSize(),
-                        verticalArrangement = Arrangement.spacedBy(14.dp)
+                        contentPadding = PaddingValues(
+                            horizontal = Tokens.ScreenMargin,
+                            vertical = Tokens.SpaceXs
+                        ),
+                        verticalArrangement = Arrangement.spacedBy(Tokens.SpaceMd)
                     ) {
                         items(videos, key = { it.url }) { video ->
-                            VideoRow(video) {
-                                if (!opening) {
-                                    opening = true
-                                    scope.launch {
-                                        try {
-                                            val resolved =
-                                                ExtractorRepo.resolve(video.url)
-                                            PlayerController.play(context, resolved)
-                                        } catch (e: Exception) {
-                                            error = "Gagal membuka video: ${e.message}"
-                                        } finally {
-                                            opening = false
-                                        }
-                                    }
-                                }
-                            }
+                            VideoCard(video) { open(video) }
                         }
-                        item { Spacer(Modifier.height(84.dp)) }
+                        item { Spacer(Modifier.height(Tokens.BottomClearance)) }
                     }
                 }
                 if (opening) {
-                    CircularProgressIndicator(
-                        modifier = Modifier.align(Alignment.Center)
-                    )
+                    Row(
+                        modifier = Modifier
+                            .align(Alignment.Center)
+                            .clip(RoundedCornerShape(Tokens.RadiusPill))
+                            .background(Tokens.GlassFillStrong)
+                            .border(
+                                Tokens.BorderWidth,
+                                Tokens.GlassBorder,
+                                RoundedCornerShape(Tokens.RadiusPill)
+                            )
+                            .padding(
+                                horizontal = Tokens.SpaceLg,
+                                vertical = Tokens.SpaceMd
+                            ),
+                        verticalAlignment = Alignment.CenterVertically
+                    ) {
+                        CircularProgressIndicator(
+                            modifier = Modifier.size(Tokens.IconSizeSmall),
+                            color = Tokens.Accent,
+                            strokeWidth = Tokens.SpaceXs
+                        )
+                        Spacer(Modifier.width(Tokens.SpaceSm))
+                        Text(
+                            "Membuka video…",
+                            color = Tokens.TextPrimary,
+                            fontSize = Tokens.TextBody
+                        )
+                    }
                 }
             }
         }
@@ -250,6 +342,8 @@ fun STubeApp() {
             ExpandedPlayer(
                 state = playerState,
                 fullscreen = fullscreen,
+                upNext = videos.filter { it.url != playerState.url },
+                onOpenNext = { open(it) },
                 onToggleFullscreen = {
                     fullscreen = !fullscreen
                     (context as? Activity)?.requestedOrientation =
@@ -259,7 +353,11 @@ fun STubeApp() {
                             ActivityInfo.SCREEN_ORIENTATION_PORTRAIT
                         }
                 },
-                onMinimize = { PlayerController.setMode(PlayerMode.MINI) }
+                onMinimize = { PlayerController.setMode(PlayerMode.MINI) },
+                onBackground = {
+                    PlayerController.setMode(PlayerMode.MINI)
+                    (context as? Activity)?.moveTaskToBack(true)
+                }
             )
         }
 
@@ -268,7 +366,11 @@ fun STubeApp() {
                 state = playerState,
                 modifier = Modifier
                     .align(Alignment.BottomCenter)
-                    .padding(horizontal = 8.dp, vertical = 8.dp),
+                    .navigationBarsPadding()
+                    .padding(
+                        horizontal = Tokens.SpaceSm,
+                        vertical = Tokens.SpaceSm
+                    ),
                 onExpand = { PlayerController.setMode(PlayerMode.EXPANDED) },
                 onClose = { PlayerController.stop(context) }
             )
@@ -305,8 +407,111 @@ fun STubeApp() {
 }
 
 @Composable
-fun VideoRow(video: VideoItem, onClick: () -> Unit) {
+fun SearchPill(
+    query: String,
+    onQueryChange: (String) -> Unit,
+    onSearch: () -> Unit,
+    onClear: () -> Unit,
+    modifier: Modifier = Modifier
+) {
+    Row(
+        modifier = modifier
+            .clip(RoundedCornerShape(Tokens.RadiusPill))
+            .background(Tokens.GlassFill)
+            .border(
+                Tokens.BorderWidth,
+                Tokens.GlassBorder,
+                RoundedCornerShape(Tokens.RadiusPill)
+            )
+            .padding(start = Tokens.SpaceLg, end = Tokens.SpaceXs),
+        verticalAlignment = Alignment.CenterVertically
+    ) {
+        BasicTextField(
+            value = query,
+            onValueChange = onQueryChange,
+            modifier = Modifier
+                .weight(1f)
+                .padding(vertical = Tokens.SpaceMd),
+            singleLine = true,
+            textStyle = TextStyle(
+                color = Tokens.TextPrimary,
+                fontSize = Tokens.TextBody
+            ),
+            cursorBrush = SolidColor(Tokens.Accent),
+            keyboardOptions = KeyboardOptions(imeAction = ImeAction.Search),
+            keyboardActions = KeyboardActions(onSearch = { onSearch() }),
+            decorationBox = { inner ->
+                if (query.isEmpty()) {
+                    Text(
+                        "Cari video",
+                        color = Tokens.TextSecondary,
+                        fontSize = Tokens.TextBody
+                    )
+                }
+                inner()
+            }
+        )
+        if (query.isNotEmpty()) {
+            IconButton(onClick = onClear) {
+                Icon(
+                    Icons.Filled.Close,
+                    contentDescription = "Bersihkan pencarian",
+                    tint = Tokens.TextSecondary,
+                    modifier = Modifier.size(Tokens.IconSizeSmall)
+                )
+            }
+        }
+        IconButton(onClick = onSearch) {
+            Icon(
+                Icons.Filled.Search,
+                contentDescription = "Cari",
+                tint = Tokens.TextPrimary,
+                modifier = Modifier.size(Tokens.IconSize)
+            )
+        }
+    }
+}
+
+@Composable
+fun CategoryChip(label: String, selected: Boolean, onClick: () -> Unit) {
+    Text(
+        label,
+        color = if (selected) Color.White else Tokens.TextPrimary,
+        fontSize = Tokens.TextMeta,
+        fontWeight = if (selected) FontWeight.Bold else FontWeight.Normal,
+        modifier = Modifier
+            .clip(RoundedCornerShape(Tokens.RadiusPill))
+            .background(if (selected) Tokens.Accent else Tokens.GlassFill)
+            .border(
+                Tokens.BorderWidth,
+                if (selected) Tokens.Accent else Tokens.GlassBorder,
+                RoundedCornerShape(Tokens.RadiusPill)
+            )
+            .clickable { onClick() }
+            .padding(horizontal = Tokens.SpaceMd, vertical = Tokens.SpaceSm)
+    )
+}
+
+@Composable
+fun GlassCard(modifier: Modifier = Modifier, content: @Composable () -> Unit) {
     Column(
+        modifier = modifier
+            .clip(RoundedCornerShape(Tokens.RadiusCard))
+            .background(Tokens.GlassFill)
+            .border(
+                Tokens.BorderWidth,
+                Tokens.GlassBorder,
+                RoundedCornerShape(Tokens.RadiusCard)
+            )
+            .padding(Tokens.SpaceSm)
+    ) {
+        content()
+    }
+}
+
+@Composable
+fun VideoCard(video: VideoItem, onClick: () -> Unit) {
+    GlassCard(
         modifier = Modifier
             .fillMaxWidth()
             .clickable { onClick() }
@@ -315,46 +520,168 @@ fun VideoRow(video: VideoItem, onClick: () -> Unit) {
             modifier = Modifier
                 .fillMaxWidth()
                 .aspectRatio(16f / 9f)
-                .background(Color(0xFF242424))
+                .clip(RoundedCornerShape(Tokens.RadiusThumb))
+                .background(Tokens.ThumbPlaceholder)
         ) {
             Thumbnail(video.thumbnail, Modifier.fillMaxSize())
-            if (video.durationSec > 0) {
-                Text(
+            when {
+                video.isLive -> LiveBadge(
+                    Modifier
+                        .align(Alignment.BottomStart)
+                        .padding(Tokens.SpaceSm)
+                )
+                video.durationSec > 0 -> DurationBadge(
                     formatDuration(video.durationSec),
-                    color = Color.White,
-                    fontSize = 12.sp,
-                    modifier = Modifier
+                    Modifier
                         .align(Alignment.BottomEnd)
-                        .padding(8.dp)
-                        .background(Color.Black.copy(alpha = 0.75f), RoundedCornerShape(4.dp))
-                        .padding(horizontal = 5.dp, vertical = 2.dp)
+                        .padding(Tokens.SpaceSm)
                 )
             }
         }
+        Row(
+            modifier = Modifier.padding(
+                top = Tokens.SpaceMd,
+                start = Tokens.SpaceXs,
+                end = Tokens.SpaceXs,
+                bottom = Tokens.SpaceXs
+            )
+        ) {
+            ChannelAvatar(video.uploader, video.uploaderAvatar, Tokens.AvatarSize)
+            Spacer(Modifier.width(Tokens.SpaceMd))
+            Column(modifier = Modifier.weight(1f)) {
+                Text(
+                    video.title,
+                    color = Tokens.TextPrimary,
+                    fontSize = Tokens.TextBody,
+                    fontWeight = FontWeight.Medium,
+                    maxLines = 2,
+                    overflow = TextOverflow.Ellipsis
+                )
+                Spacer(Modifier.height(Tokens.SpaceXs))
+                Text(
+                    buildString {
+                        append(video.uploader)
+                        if (video.viewCount > 0) {
+                            append("  •  ")
+                            append(formatCount(video.viewCount))
+                            append(" x ditonton")
+                        }
+                    },
+                    color = Tokens.TextSecondary,
+                    fontSize = Tokens.TextMeta,
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis
+                )
+            }
+        }
+    }
+}
+
+@Composable
+fun ChannelAvatar(
+    name: String,
+    avatarUrl: String?,
+    size: androidx.compose.ui.unit.Dp
+) {
+    val initial = name.trim().firstOrNull()?.uppercase() ?: "S"
+    val color = Tokens.AvatarPalette[
+        (name.hashCode() and Int.MAX_VALUE) % Tokens.AvatarPalette.size
+    ]
+    Box(
+        modifier = Modifier
+            .size(size)
+            .clip(CircleShape)
+            .background(color),
+        contentAlignment = Alignment.Center
+    ) {
         Text(
-            video.title,
+            initial,
             color = Color.White,
-            fontSize = 16.sp,
-            fontWeight = FontWeight.Medium,
-            maxLines = 2,
-            overflow = TextOverflow.Ellipsis,
-            modifier = Modifier.padding(horizontal = 14.dp, vertical = 8.dp)
+            fontSize = Tokens.TextBody,
+            fontWeight = FontWeight.Bold
         )
-        Text(
-            buildString {
-                append(video.uploader)
-                if (video.viewCount > 0) {
-                    append("  •  ")
-                    append(formatCount(video.viewCount))
-                    append(" x ditonton")
-                }
-            },
-            color = Color(0xFFAAAAAA),
-            fontSize = 13.sp,
-            maxLines = 1,
-            overflow = TextOverflow.Ellipsis,
-            modifier = Modifier.padding(horizontal = 14.dp)
-        )
+        // Avatar asli channel bila extractor memberikannya; inisial
+        // berwarna tetap jadi fallback di belakangnya.
+        if (avatarUrl != null) {
+            Thumbnail(avatarUrl, Modifier.fillMaxSize())
+        }
+    }
+}
+
+@Composable
+fun LiveBadge(modifier: Modifier = Modifier) {
+    Text(
+        "LIVE",
+        color = Color.White,
+        fontSize = Tokens.TextBadge,
+        fontWeight = FontWeight.Bold,
+        modifier = modifier
+            .clip(RoundedCornerShape(Tokens.RadiusBadge))
+            .background(Tokens.Accent)
+            .padding(horizontal = Tokens.SpaceSm, vertical = Tokens.SpaceXs)
+    )
+}
+
+@Composable
+fun DurationBadge(text: String, modifier: Modifier = Modifier) {
+    Text(
+        text,
+        color = Color.White,
+        fontSize = Tokens.TextCaption,
+        modifier = modifier
+            .clip(RoundedCornerShape(Tokens.RadiusBadge))
+            .background(Tokens.BadgeScrim)
+            .padding(horizontal = Tokens.SpaceSm, vertical = Tokens.SpaceXs)
+    )
+}
+
+@Composable
+fun SkeletonList() {
+    val transition = rememberInfiniteTransition(label = "skeleton")
+    val alpha by transition.animateFloat(
+        initialValue = 0.35f,
+        targetValue = 0.8f,
+        animationSpec = infiniteRepeatable(
+            animation = tween(durationMillis = 700),
+            repeatMode = RepeatMode.Reverse
+        ),
+        label = "skeletonAlpha"
+    )
+    LazyColumn(
+        modifier = Modifier.fillMaxSize(),
+        contentPadding = PaddingValues(
+            horizontal = Tokens.ScreenMargin,
+            vertical = Tokens.SpaceXs
+        ),
+        verticalArrangement = Arrangement.spacedBy(Tokens.SpaceMd)
+    ) {
+        items(4) {
+            GlassCard(modifier = Modifier.fillMaxWidth()) {
+                Box(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .aspectRatio(16f / 9f)
+                        .clip(RoundedCornerShape(Tokens.RadiusThumb))
+                        .background(Color.White.copy(alpha = 0.08f * alpha))
+                )
+                Spacer(Modifier.height(Tokens.SpaceMd))
+                Box(
+                    modifier = Modifier
+                        .fillMaxWidth(0.85f)
+                        .height(Tokens.SpaceLg)
+                        .clip(RoundedCornerShape(Tokens.RadiusBadge))
+                        .background(Color.White.copy(alpha = 0.10f * alpha))
+                )
+                Spacer(Modifier.height(Tokens.SpaceSm))
+                Box(
+                    modifier = Modifier
+                        .fillMaxWidth(0.5f)
+                        .height(Tokens.SpaceMd)
+                        .clip(RoundedCornerShape(Tokens.RadiusBadge))
+                        .background(Color.White.copy(alpha = 0.08f * alpha))
+                )
+            }
+        }
     }
 }
 
@@ -389,7 +716,7 @@ fun Thumbnail(url: String?, modifier: Modifier = Modifier) {
             contentScale = ContentScale.Crop
         )
     } else {
-        Box(modifier = modifier.background(Color(0xFF242424)))
+        Box(modifier = modifier.background(Tokens.ThumbPlaceholder))
     }
 }
 
@@ -397,13 +724,12 @@ fun Thumbnail(url: String?, modifier: Modifier = Modifier) {
 fun PlayerSurface(modifier: Modifier = Modifier) {
     val context = LocalContext.current
     val player = remember { PlayerController.ensurePlayer(context) }
-    DisposableEffect(player) {
-        onDispose { }
-    }
     AndroidView(
         factory = { ctx ->
             PlayerView(ctx).apply {
                 useController = false
+                resizeMode = AspectRatioFrameLayout.RESIZE_MODE_FIT
+                setBackgroundColor(android.graphics.Color.BLACK)
                 this.player = player
             }
         },
@@ -413,27 +739,86 @@ fun PlayerSurface(modifier: Modifier = Modifier) {
 }
 
 @Composable
+fun ActionPill(
+    label: String,
+    iconRes: Int? = null,
+    onClick: () -> Unit
+) {
+    Row(
+        modifier = Modifier
+            .clip(RoundedCornerShape(Tokens.RadiusPill))
+            .background(Tokens.GlassFill)
+            .border(
+                Tokens.BorderWidth,
+                Tokens.GlassBorder,
+                RoundedCornerShape(Tokens.RadiusPill)
+            )
+            .clickable { onClick() }
+            .padding(horizontal = Tokens.SpaceMd, vertical = Tokens.SpaceSm),
+        verticalAlignment = Alignment.CenterVertically
+    ) {
+        if (iconRes != null) {
+            Icon(
+                painterResource(iconRes),
+                contentDescription = null,
+                tint = Tokens.TextPrimary,
+                modifier = Modifier.size(Tokens.IconSizeSmall)
+            )
+            Spacer(Modifier.width(Tokens.SpaceSm))
+        }
+        Text(
+            label,
+            color = Tokens.TextPrimary,
+            fontSize = Tokens.TextMeta,
+            fontWeight = FontWeight.Medium
+        )
+    }
+}
+
+@Composable
 fun ExpandedPlayer(
     state: PlayerUiState,
     fullscreen: Boolean,
+    upNext: List<VideoItem>,
+    onOpenNext: (VideoItem) -> Unit,
     onToggleFullscreen: () -> Unit,
-    onMinimize: () -> Unit
+    onMinimize: () -> Unit,
+    onBackground: () -> Unit
 ) {
     val context = LocalContext.current
     var showControls by remember { mutableStateOf(true) }
     var showQuality by remember { mutableStateOf(false) }
+    // Posisi saat slider digeser: jangan ditimpa refresh berkala dan
+    // jangan seek berkali-kali; seek sekali saat jari dilepas.
+    var scrubFraction by remember { mutableStateOf<Float?>(null) }
 
     Column(
         modifier = Modifier
             .fillMaxSize()
-            .background(Color.Black)
+            .background(Tokens.BackgroundBrush)
+            .then(if (fullscreen) Modifier else Modifier.statusBarsPadding())
     ) {
         Box(
             modifier = Modifier
                 .fillMaxWidth()
                 .then(
-                    if (fullscreen) Modifier.weight(1f)
-                    else Modifier.aspectRatio(16f / 9f)
+                    if (fullscreen) {
+                        Modifier.weight(1f)
+                    } else {
+                        Modifier
+                            .padding(
+                                horizontal = Tokens.ScreenMargin,
+                                vertical = Tokens.SpaceMd
+                            )
+                            .aspectRatio(16f / 9f)
+                            .clip(RoundedCornerShape(Tokens.RadiusCard))
+                            .border(
+                                Tokens.BorderWidth,
+                                Tokens.GlassBorder,
+                                RoundedCornerShape(Tokens.RadiusCard)
+                            )
+                            .background(Color.Black)
+                    }
                 )
                 .pointerInput(Unit) {
                     detectTapGestures(
@@ -449,46 +834,80 @@ fun ExpandedPlayer(
                 }
         ) {
             PlayerSurface(Modifier.fillMaxSize())
+            if (state.isLive) {
+                LiveBadge(
+                    Modifier
+                        .align(Alignment.TopStart)
+                        .padding(Tokens.SpaceMd)
+                )
+            }
             if (state.buffering) {
-                CircularProgressIndicator(Modifier.align(Alignment.Center))
+                CircularProgressIndicator(
+                    modifier = Modifier.align(Alignment.Center),
+                    color = Tokens.Accent
+                )
             }
             if (showControls) {
+                if (!fullscreen) {
+                    IconButton(
+                        onClick = onMinimize,
+                        modifier = Modifier
+                            .align(Alignment.TopStart)
+                            .padding(Tokens.SpaceSm)
+                            .clip(CircleShape)
+                            .background(Tokens.ControlScrim)
+                    ) {
+                        Icon(
+                            painterResource(R.drawable.ic_chevron_down),
+                            contentDescription = "Kecilkan jadi miniplayer",
+                            tint = Color.White,
+                            modifier = Modifier.size(Tokens.IconSize)
+                        )
+                    }
+                }
                 IconButton(
                     onClick = { PlayerController.togglePlayPause() },
                     modifier = Modifier
                         .align(Alignment.Center)
-                        .size(72.dp)
-                        .background(Color.Black.copy(alpha = 0.45f), RoundedCornerShape(36.dp))
+                        .size(Tokens.PlayButtonSize)
+                        .clip(CircleShape)
+                        .background(Tokens.ControlScrim)
                 ) {
                     if (state.isPlaying) {
                         Icon(
                             painterResource(R.drawable.ic_pause),
                             contentDescription = "Jeda",
                             tint = Color.White,
-                            modifier = Modifier.size(42.dp)
+                            modifier = Modifier.size(Tokens.PlayIconSize)
                         )
                     } else {
                         Icon(
                             Icons.Filled.PlayArrow,
                             contentDescription = "Putar",
                             tint = Color.White,
-                            modifier = Modifier.size(42.dp)
+                            modifier = Modifier.size(Tokens.PlayIconSize)
                         )
                     }
                 }
                 Row(
                     modifier = Modifier
                         .align(Alignment.BottomEnd)
-                        .padding(8.dp)
+                        .padding(Tokens.SpaceSm),
+                    verticalAlignment = Alignment.CenterVertically
                 ) {
                     TextButton(onClick = { showQuality = true }) {
-                        Text(state.quality?.label ?: "Kualitas", color = Color.White)
+                        Text(
+                            state.quality?.label ?: "Kualitas",
+                            color = Color.White,
+                            fontSize = Tokens.TextMeta
+                        )
                     }
                     IconButton(onClick = onToggleFullscreen) {
                         Icon(
                             painterResource(R.drawable.ic_fullscreen),
                             contentDescription = "Layar penuh",
-                            tint = Color.White
+                            tint = Color.White,
+                            modifier = Modifier.size(Tokens.IconSize)
                         )
                     }
                 }
@@ -496,53 +915,238 @@ fun ExpandedPlayer(
         }
 
         if (!fullscreen) {
-            Column(modifier = Modifier.padding(horizontal = 14.dp, vertical = 10.dp)) {
-                Text(
-                    state.title,
-                    color = Color.White,
-                    fontSize = 17.sp,
-                    fontWeight = FontWeight.Bold,
-                    maxLines = 2,
-                    overflow = TextOverflow.Ellipsis
-                )
-                Text(
-                    "${state.uploader}  •  ekstraksi ${state.extractionMs} ms",
-                    color = Color(0xFFAAAAAA),
-                    fontSize = 13.sp
-                )
-                state.error?.let {
-                    Text(it, color = Color(0xFFFF6B6B), fontSize = 13.sp)
+            LazyColumn(
+                modifier = Modifier.weight(1f),
+                contentPadding = PaddingValues(
+                    horizontal = Tokens.ScreenMargin,
+                    vertical = Tokens.SpaceXs
+                ),
+                verticalArrangement = Arrangement.spacedBy(Tokens.SpaceMd)
+            ) {
+                item {
+                    Column {
+                        Text(
+                            state.title,
+                            color = Tokens.TextPrimary,
+                            fontSize = Tokens.TextTitle,
+                            fontWeight = FontWeight.Bold,
+                            maxLines = 2,
+                            overflow = TextOverflow.Ellipsis
+                        )
+                        Spacer(Modifier.height(Tokens.SpaceSm))
+                        Row(verticalAlignment = Alignment.CenterVertically) {
+                            ChannelAvatar(state.uploader, state.uploaderAvatar, Tokens.AvatarSizeSmall)
+                            Spacer(Modifier.width(Tokens.SpaceSm))
+                            Text(
+                                buildString {
+                                    append(state.uploader)
+                                    if (state.viewCount > 0) {
+                                        append("  •  ")
+                                        append(formatCount(state.viewCount))
+                                        append(" x ditonton")
+                                    }
+                                    append("  •  ekstraksi ")
+                                    append(state.extractionMs)
+                                    append(" ms")
+                                },
+                                color = Tokens.TextSecondary,
+                                fontSize = Tokens.TextMeta,
+                                maxLines = 1,
+                                overflow = TextOverflow.Ellipsis,
+                                modifier = Modifier.weight(1f)
+                            )
+                        }
+                        state.error?.let {
+                            Spacer(Modifier.height(Tokens.SpaceSm))
+                            Text(
+                                it,
+                                color = Tokens.Error,
+                                fontSize = Tokens.TextMeta
+                            )
+                        }
+                        Spacer(Modifier.height(Tokens.SpaceSm))
+                        if (state.isLive || state.durationMs <= 0) {
+                            Row(
+                                modifier = Modifier.fillMaxWidth(),
+                                horizontalArrangement = Arrangement.SpaceBetween,
+                                verticalAlignment = Alignment.CenterVertically
+                            ) {
+                                if (state.isLive) {
+                                    LiveBadge()
+                                } else {
+                                    Text(
+                                        formatDuration(state.positionMs / 1000),
+                                        color = Tokens.TextSecondary,
+                                        fontSize = Tokens.TextCaption
+                                    )
+                                }
+                                Text(
+                                    if (state.isLive) {
+                                        "Siaran langsung"
+                                    } else {
+                                        "Memuat durasi…"
+                                    },
+                                    color = Tokens.TextSecondary,
+                                    fontSize = Tokens.TextCaption
+                                )
+                            }
+                        } else {
+                            val fraction = scrubFraction ?: (
+                                state.positionMs.toFloat() /
+                                    state.durationMs.toFloat()
+                                ).coerceIn(0f, 1f)
+                            Slider(
+                                value = fraction,
+                                onValueChange = { scrubFraction = it },
+                                onValueChangeFinished = {
+                                    scrubFraction?.let {
+                                        PlayerController.seekTo(
+                                            (it * state.durationMs).toLong()
+                                        )
+                                    }
+                                    scrubFraction = null
+                                },
+                                colors = SliderDefaults.colors(
+                                    thumbColor = Tokens.Accent,
+                                    activeTrackColor = Tokens.Accent,
+                                    inactiveTrackColor = Tokens.TrackInactive
+                                )
+                            )
+                            Row(
+                                modifier = Modifier.fillMaxWidth(),
+                                horizontalArrangement = Arrangement.SpaceBetween
+                            ) {
+                                Text(
+                                    formatDuration(
+                                        (fraction * state.durationMs).toLong() / 1000
+                                    ),
+                                    color = Tokens.TextSecondary,
+                                    fontSize = Tokens.TextCaption
+                                )
+                                Text(
+                                    formatDuration(state.durationMs / 1000),
+                                    color = Tokens.TextSecondary,
+                                    fontSize = Tokens.TextCaption
+                                )
+                            }
+                        }
+                        Spacer(Modifier.height(Tokens.SpaceMd))
+                        LazyRow(
+                            horizontalArrangement =
+                                Arrangement.spacedBy(Tokens.SpaceSm)
+                        ) {
+                            item {
+                                ActionPill(
+                                    label = "Kualitas ${state.quality?.label ?: ""}"
+                                        .trim()
+                                ) { showQuality = true }
+                            }
+                            item {
+                                ActionPill(
+                                    label = "Background",
+                                    iconRes = R.drawable.ic_headphones
+                                ) { onBackground() }
+                            }
+                            item {
+                                ActionPill(
+                                    label = "Bagikan",
+                                    iconRes = R.drawable.ic_share
+                                ) {
+                                    val send = Intent(Intent.ACTION_SEND).apply {
+                                        type = "text/plain"
+                                        putExtra(
+                                            Intent.EXTRA_TEXT,
+                                            "${state.title}\n${state.url}"
+                                        )
+                                    }
+                                    context.startActivity(
+                                        Intent.createChooser(send, "Bagikan video")
+                                    )
+                                }
+                            }
+                            item {
+                                ActionPill(
+                                    label = "Miniplayer",
+                                    iconRes = R.drawable.ic_chevron_down
+                                ) { onMinimize() }
+                            }
+                        }
+                    }
                 }
-                Slider(
-                    value = if (state.durationMs > 0) {
-                        state.positionMs.toFloat() / state.durationMs.toFloat()
-                    } else {
-                        0f
-                    },
-                    onValueChange = { fraction ->
-                        PlayerController.seekTo(
-                            (fraction * state.durationMs).toLong()
+                if (upNext.isNotEmpty()) {
+                    item {
+                        Text(
+                            "Berikutnya",
+                            color = Tokens.TextPrimary,
+                            fontSize = Tokens.TextBody,
+                            fontWeight = FontWeight.Bold
                         )
                     }
-                )
-                Row(
-                    modifier = Modifier.fillMaxWidth(),
-                    horizontalArrangement = Arrangement.SpaceBetween
-                ) {
-                    Text(
-                        formatDuration(state.positionMs / 1000),
-                        color = Color(0xFFAAAAAA),
-                        fontSize = 12.sp
-                    )
-                    Text(
-                        formatDuration(state.durationMs / 1000),
-                        color = Color(0xFFAAAAAA),
-                        fontSize = 12.sp
-                    )
+                    items(upNext, key = { it.url }) { video ->
+                        GlassCard(
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .clickable { onOpenNext(video) }
+                        ) {
+                            Row(verticalAlignment = Alignment.CenterVertically) {
+                                Box(
+                                    modifier = Modifier
+                                        .width(Tokens.NextThumbWidth)
+                                        .aspectRatio(16f / 9f)
+                                        .clip(
+                                            RoundedCornerShape(Tokens.RadiusThumb)
+                                        )
+                                        .background(Tokens.ThumbPlaceholder)
+                                ) {
+                                    Thumbnail(
+                                        video.thumbnail,
+                                        Modifier.fillMaxSize()
+                                    )
+                                    when {
+                                        video.isLive -> LiveBadge(
+                                            Modifier
+                                                .align(Alignment.BottomStart)
+                                                .padding(Tokens.SpaceXs)
+                                        )
+                                        video.durationSec > 0 -> DurationBadge(
+                                            formatDuration(video.durationSec),
+                                            Modifier
+                                                .align(Alignment.BottomEnd)
+                                                .padding(Tokens.SpaceXs)
+                                        )
+                                    }
+                                }
+                                Spacer(Modifier.width(Tokens.SpaceMd))
+                                Column(modifier = Modifier.weight(1f)) {
+                                    Text(
+                                        video.title,
+                                        color = Tokens.TextPrimary,
+                                        fontSize = Tokens.TextMeta,
+                                        fontWeight = FontWeight.Medium,
+                                        maxLines = 2,
+                                        overflow = TextOverflow.Ellipsis
+                                    )
+                                    Spacer(Modifier.height(Tokens.SpaceXs))
+                                    Text(
+                                        buildString {
+                                            append(video.uploader)
+                                            if (video.viewCount > 0) {
+                                                append("  •  ")
+                                                append(formatCount(video.viewCount))
+                                                append(" x ditonton")
+                                            }
+                                        },
+                                        color = Tokens.TextSecondary,
+                                        fontSize = Tokens.TextCaption,
+                                        maxLines = 1,
+                                        overflow = TextOverflow.Ellipsis
+                                    )
+                                }
+                            }
+                        }
+                    }
                 }
-                TextButton(onClick = onMinimize) {
-                    Text("Kecilkan jadi miniplayer")
-                }
+                item { Spacer(Modifier.height(Tokens.SpaceLg)) }
             }
         }
     }
@@ -588,11 +1192,16 @@ fun MiniPlayer(
     onClose: () -> Unit
 ) {
     var dragX by remember { mutableStateOf(0f) }
-    Surface(
+    Box(
         modifier = modifier
             .fillMaxWidth()
-            .height(64.dp)
-            .clip(RoundedCornerShape(12.dp))
+            .clip(RoundedCornerShape(Tokens.RadiusMini))
+            .background(Tokens.GlassFillStrong)
+            .border(
+                Tokens.BorderWidth,
+                Tokens.GlassBorder,
+                RoundedCornerShape(Tokens.RadiusMini)
+            )
             .pointerInput(Unit) {
                 detectDragGestures(
                     onDragEnd = {
@@ -605,59 +1214,93 @@ fun MiniPlayer(
                     dragX += dragAmount.x
                 }
             }
-            .clickable { onExpand() },
-        color = Color(0xFF212121),
-        shape = RoundedCornerShape(12.dp)
+            .clickable { onExpand() }
     ) {
-        Row(verticalAlignment = Alignment.CenterVertically) {
-            Box(
+        Column {
+            Row(
                 modifier = Modifier
-                    .width(112.dp)
-                    .height(64.dp)
+                    .fillMaxWidth()
+                    .height(Tokens.MiniHeight)
+                    .padding(Tokens.SpaceSm),
+                verticalAlignment = Alignment.CenterVertically
             ) {
-                PlayerSurface(Modifier.fillMaxSize())
-            }
-            Column(
-                modifier = Modifier
-                    .weight(1f)
-                    .padding(horizontal = 10.dp)
-            ) {
-                Text(
-                    state.title,
-                    color = Color.White,
-                    fontSize = 13.sp,
-                    maxLines = 1,
-                    overflow = TextOverflow.Ellipsis
-                )
-                Text(
-                    state.uploader,
-                    color = Color(0xFFAAAAAA),
-                    fontSize = 11.sp,
-                    maxLines = 1,
-                    overflow = TextOverflow.Ellipsis
-                )
-            }
-            IconButton(onClick = { PlayerController.togglePlayPause() }) {
-                if (state.isPlaying) {
-                    Icon(
-                        painterResource(R.drawable.ic_pause),
-                        contentDescription = "Jeda",
-                        tint = Color.White
+                Box(
+                    modifier = Modifier
+                        .width(Tokens.MiniThumbWidth)
+                        .fillMaxHeight()
+                        .clip(RoundedCornerShape(Tokens.RadiusThumb))
+                        .background(Color.Black)
+                ) {
+                    PlayerSurface(Modifier.fillMaxSize())
+                }
+                Column(
+                    modifier = Modifier
+                        .weight(1f)
+                        .padding(horizontal = Tokens.SpaceMd)
+                ) {
+                    Text(
+                        state.title,
+                        color = Tokens.TextPrimary,
+                        fontSize = Tokens.TextMeta,
+                        fontWeight = FontWeight.Medium,
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis
                     )
-                } else {
+                    Spacer(Modifier.height(Tokens.SpaceXs))
+                    Text(
+                        if (state.isLive) "LIVE  •  ${state.uploader}"
+                        else state.uploader,
+                        color = Tokens.TextSecondary,
+                        fontSize = Tokens.TextCaption,
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis
+                    )
+                }
+                IconButton(onClick = { PlayerController.togglePlayPause() }) {
+                    if (state.isPlaying) {
+                        Icon(
+                            painterResource(R.drawable.ic_pause),
+                            contentDescription = "Jeda",
+                            tint = Color.White,
+                            modifier = Modifier.size(Tokens.IconSize)
+                        )
+                    } else {
+                        Icon(
+                            Icons.Filled.PlayArrow,
+                            contentDescription = "Putar",
+                            tint = Color.White,
+                            modifier = Modifier.size(Tokens.IconSize)
+                        )
+                    }
+                }
+                IconButton(onClick = onClose) {
                     Icon(
-                        Icons.Filled.PlayArrow,
-                        contentDescription = "Putar",
-                        tint = Color.White
+                        Icons.Filled.Close,
+                        contentDescription = "Tutup miniplayer",
+                        tint = Color.White,
+                        modifier = Modifier.size(Tokens.IconSize)
                     )
                 }
             }
-            IconButton(onClick = onClose) {
-                Icon(
-                    Icons.Filled.Close,
-                    contentDescription = "Tutup miniplayer",
-                    tint = Color.White
-                )
+            // Progress tipis di dasar pill; live tanpa progress palsu.
+            if (!state.isLive && state.durationMs > 0) {
+                Box(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .height(Tokens.ProgressHeight)
+                        .background(Tokens.TrackInactive)
+                ) {
+                    Box(
+                        modifier = Modifier
+                            .fillMaxWidth(
+                                (state.positionMs.toFloat() /
+                                    state.durationMs.toFloat())
+                                    .coerceIn(0f, 1f)
+                            )
+                            .height(Tokens.ProgressHeight)
+                            .background(Tokens.Accent)
+                    )
+                }
             }
         }
     }
