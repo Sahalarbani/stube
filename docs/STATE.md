@@ -213,3 +213,17 @@
   maks 3, eksplorasi tiap 4. Berikutnya/autoplay antrean
   disusun diversifyQueue, bukan daftar mentah. Firebase tetap
   wishlist ditunda, login WebView tetap.
+
+- v0.8.1 HOTFIX (2026-12-23): Beranda stuck skeleton (screenshot
+  user 16:04, jaringan ~5-6 kB/d). Akar terverifikasi code:
+  load() tanpa timeout, PersonalFeed menunggu SEMUA sumber
+  (4 related + pencarian + channel + trending), OkHttp tanpa
+  callTimeout sehingga jaringan merayap tidak memicu
+  readTimeout 30 dtk. Perbaikan: callTimeout 12 dtk/connect 8/
+  read 10; timeout per sumber 8 dtk, total personal 10 dtk
+  dengan hasil parsial (collectPartial, berhenti bila kandidat
+  >=24, scope lepas agar UI bebas dari panggilan memblokir);
+  load() UI maks 12 dtk, muatan lama dibatalkan + guard generasi;
+  fallback cache daftar terakhir per kunci (FeedCache, penanda
+  jujur + Coba lagi), kosong = error + retry. Berlaku personal/
+  trending/kategori/pencarian. Rumus saran/sinyal/DB tidak diubah.

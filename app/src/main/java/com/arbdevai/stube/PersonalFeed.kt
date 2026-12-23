@@ -3,8 +3,10 @@ package com.arbdevai.stube
 import android.util.Log
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.async
-import kotlinx.coroutines.coroutineScope
+import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.withContext
+import kotlinx.coroutines.withTimeoutOrNull
 import kotlin.math.abs
 import kotlin.math.ln
 import kotlin.math.max
@@ -393,7 +395,12 @@ object PersonalFeedRepo {
             )
 
             if (profile.isCold && profile.topSearches.isEmpty()) {
-                return@withContext ExtractorRepo.trending()
+                return@withContext withTimeoutOrNull(
+                    FeedTimeouts.SOURCE_MS
+                ) { ExtractorRepo.trending() }
+                    ?: throw IllegalStateException(
+                        "Jaringan lambat, trending tidak termuat"
+                    )
             }
 
             // Benih beragam: tontonan kuat dari inti judul/channel
@@ -416,11 +423,25 @@ object PersonalFeedRepo {
                 .filter { it.value > 0 }
                 .maxByOrNull { it.value }?.key
 
-            coroutineScope {
+            // Scope lepas: membatalkan coroutine tidak menghentikan
+            // panggilan jaringan yang memblokir; scope terstruktur
+            // akan menunggu anak selesai dan skeleton tetap abadi.
+            // Thread sisa mati sendiri oleh callTimeout OkHttp.
+            val sourceScope = CoroutineScope(
+                Dispatchers.IO + SupervisorJob()
+            )
+            val loadStartedAt = System.currentTimeMillis()
+            fun remainingMs(): Long = (
+                FeedTimeouts.PERSONAL_TOTAL_MS -
+                    (System.currentTimeMillis() - loadStartedAt)
+                ).coerceAtLeast(0L)
+            run {
                 val relatedJobs = seeds.map { seed ->
-                    async {
+                    sourceScope.async {
                         try {
-                            seed to ExtractorRepo.related(seed.url)
+                            seed to (withTimeoutOrNull(FeedTimeouts.SOURCE_MS) {
+                                ExtractorRepo.related(seed.url)
+                            } ?: emptyList())
                         } catch (e: Exception) {
                             Log.w(TAG, "related gagal: ${e.message}")
                             seed to emptyList()
@@ -432,27 +453,43 @@ object PersonalFeedRepo {
                         listOfNotNull(favoriteChannel)
                     ).distinct().take(3)
                 val searchJobs = searchQueries.map { query ->
-                    async {
+                    sourceScope.async {
                         try {
-                            query to ExtractorRepo.search(query)
+                            query to (withTimeoutOrNull(FeedTimeouts.SOURCE_MS) {
+                                ExtractorRepo.search(query)
+                            } ?: emptyList())
                         } catch (e: Exception) {
                             Log.w(TAG, "search benih gagal: ${e.message}")
                             query to emptyList()
                         }
                     }
                 }
-                val trendingJob = async {
+                val trendingJob = sourceScope.async {
                     try {
-                        ExtractorRepo.trending()
+                        withTimeoutOrNull(FeedTimeouts.SOURCE_MS) {
+                            ExtractorRepo.trending()
+                        } ?: emptyList()
                     } catch (e: Exception) {
                         Log.w(TAG, "trending gagal: ${e.message}")
                         emptyList()
                     }
                 }
 
+                // Hasil parsial: jangan tunggu sumber paling lambat.
+                // Cukup kandidat terkumpul atau batas total lewat,
+                // sisanya dibuang (hotfix skeleton abadi v0.8.1).
+                val relatedResults = collectPartial(
+                    relatedJobs, remainingMs()
+                ) { done ->
+                    done.sumOf { it.second.size } >=
+                        FeedTimeouts.ENOUGH_CANDIDATES
+                }
+                val searchResults = collectPartial(
+                    searchJobs, remainingMs()
+                )
                 val seedChannelByVideoId = mutableMapOf<String, String>()
                 val candidates = mutableListOf<VideoItem>()
-                for ((seed, related) in relatedJobs.map { it.await() }) {
+                for ((seed, related) in relatedResults) {
                     for (video in related) {
                         videoIdOf(video.url)?.let { id ->
                             if (id !in seedChannelByVideoId) {
@@ -463,13 +500,15 @@ object PersonalFeedRepo {
                     }
                 }
                 val searchVideoIds = mutableSetOf<String>()
-                for ((_, results) in searchJobs.map { it.await() }) {
+                for ((_, results) in searchResults) {
                     for (video in results) {
                         videoIdOf(video.url)?.let { searchVideoIds.add(it) }
                         candidates.add(video)
                     }
                 }
-                val trending = trendingJob.await()
+                val trending = collectPartial(
+                    listOf(trendingJob), remainingMs()
+                ).firstOrNull() ?: emptyList()
 
                 if (candidates.isEmpty() && trending.isEmpty()) {
                     throw IllegalStateException(

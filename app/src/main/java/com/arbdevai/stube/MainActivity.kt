@@ -111,7 +111,11 @@ import kotlinx.coroutines.Job
 import kotlinx.coroutines.NonCancellable
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
+import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.SupervisorJob
+import kotlinx.coroutines.async
 import kotlinx.coroutines.withContext
+import kotlinx.coroutines.withTimeoutOrNull
 import okhttp3.OkHttpClient
 import okhttp3.Request
 
@@ -245,6 +249,9 @@ fun STubeApp() {
     var handledCompletedUrl by remember { mutableStateOf<String?>(null) }
     var loading by remember { mutableStateOf(true) }
     var error by remember { mutableStateOf<String?>(null) }
+    var feedNotice by remember { mutableStateOf<String?>(null) }
+    var loadJob by remember { mutableStateOf<Job?>(null) }
+    var loadGeneration by remember { mutableStateOf(0) }
     var opening by remember { mutableStateOf(false) }
     // Antrean Berikutnya: daftar yang sedang dilihat user saat video
     // dibuka. Dari tab web antreannya daftar native terakhir, video
@@ -281,17 +288,55 @@ fun STubeApp() {
     val imeBottom = WindowInsets.ime.getBottom(LocalDensity.current)
     val showNavbar = !fullscreen && imeBottom == 0
 
-    fun load(block: suspend () -> List<VideoItem>) {
+    // Pemuatan daftar berbatas waktu (hotfix v0.8.1): skeleton
+    // tidak boleh abadi. Blok jalan di scope lepas agar timeout
+    // UI benar-benar bebas walau panggilan jaringan memblokir;
+    // gagal/lambat -> cache daftar terakhir berpenanda jujur;
+    // kosong sama sekali -> error + Coba lagi.
+    fun load(
+        cacheKey: String = "personal",
+        block: suspend () -> List<VideoItem>
+    ) {
         loading = true
         error = null
-        scope.launch {
-            try {
-                videos = block()
+        feedNotice = null
+        val generation = ++loadGeneration
+        loadJob?.cancel()
+        loadJob = scope.launch {
+            val deferred = CoroutineScope(
+                Dispatchers.IO + SupervisorJob()
+            ).async { block() }
+            val result = try {
+                withTimeoutOrNull(FeedTimeouts.UI_TOTAL_MS) {
+                    deferred.await()
+                }
+            } catch (e: CancellationException) {
+                deferred.cancel()
+                throw e
             } catch (e: Exception) {
-                error = "Gagal memuat: ${e.message}"
-            } finally {
-                loading = false
+                null
             }
+            if (generation != loadGeneration) return@launch
+            when {
+                !result.isNullOrEmpty() -> {
+                    videos = result
+                    FeedCache.save(context, cacheKey, result)
+                }
+                else -> {
+                    deferred.cancel()
+                    val cached = FeedCache.load(context, cacheKey)
+                    if (cached.isNotEmpty()) {
+                        videos = cached
+                        feedNotice = "Jaringan lambat — menampilkan " +
+                            "daftar terakhir yang berhasil dimuat."
+                    } else {
+                        videos = emptyList()
+                        error = "Gagal memuat, jaringan lambat " +
+                            "atau terputus."
+                    }
+                }
+            }
+            loading = false
         }
     }
 
@@ -306,9 +351,13 @@ fun STubeApp() {
         listSource = PlaySource.MANUAL
         val q = item.query
         when {
-            item.personal -> load { PersonalFeedRepo.load(sessionId) }
-            q == null -> load { ExtractorRepo.trending() }
-            else -> load { ExtractorRepo.search(q) }
+            item.personal -> load("personal") {
+                PersonalFeedRepo.load(sessionId)
+            }
+            q == null -> load("trending") { ExtractorRepo.trending() }
+            else -> load("category:${item.label}") {
+                ExtractorRepo.search(q)
+            }
         }
     }
 
@@ -422,7 +471,7 @@ fun STubeApp() {
         listSource = PlaySource.SEARCH
         tab = AppTab.BERANDA
         category = Categories.first()
-        load { ExtractorRepo.search(q) }
+        load("search:$q") { ExtractorRepo.search(q) }
     }
 
     // Saran pencarian: debounce 250 ms, permintaan basi dibatalkan
@@ -517,7 +566,7 @@ fun STubeApp() {
     }
 
     LaunchedEffect(Unit) {
-        load { PersonalFeedRepo.load(sessionId) }
+        load("personal") { PersonalFeedRepo.load(sessionId) }
         refreshHistory()
         Updater.check()?.let { update = UpdateUiState.Available(it) }
     }
@@ -895,6 +944,29 @@ fun STubeApp() {
                         ),
                         verticalArrangement = Arrangement.spacedBy(Tokens.SpaceMd)
                     ) {
+                        if (feedNotice != null) {
+                            item {
+                                Row(
+                                    verticalAlignment =
+                                        Alignment.CenterVertically
+                                ) {
+                                    Text(
+                                        feedNotice ?: "",
+                                        color = Tokens.TextSecondary,
+                                        fontSize = Tokens.TextBody,
+                                        modifier = Modifier.weight(1f)
+                                    )
+                                    TextButton(onClick = {
+                                        loadCategory(category)
+                                    }) {
+                                        Text(
+                                            "Coba lagi",
+                                            color = Tokens.Accent
+                                        )
+                                    }
+                                }
+                            }
+                        }
                         items(videos, key = { it.url }) { video ->
                             VideoCard(
                                 video = video,
