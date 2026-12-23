@@ -62,7 +62,10 @@ object Tokens {
     val PlayButtonSize = 72.dp
     val PlayIconSize = 42.dp
     val ProgressHeight = 3.dp
-    val BottomClearance = 96.dp
+    val BottomClearance = 112.dp
+    val NavHeight = 64.dp
+    val NavClearance = 92.dp
+    val NavIconSize = 22.dp
 
     // Teks: maks 6 level
     val TextLogo = 22.sp

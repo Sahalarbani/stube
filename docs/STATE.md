@@ -65,3 +65,17 @@
   tidak unduh ulang). Semua tahap ter-log tag STubeUpdate.
   Catatan: updater lama di HP user tidak sembuh sendiri; naik ke
   v0.3.1 mungkin perlu unduh manual sekali dari link rilis.
+- v0.4.0 (2026-12-23): navbar bawah pill glass melayang mockup B
+  pilihan user, 4 tab Beranda/Saran/Riwayat/Profil; chip Saran di
+  kategori dihapus. Riwayat = m.youtube.com/feed/history, Profil =
+  m.youtube.com/feed/you (pengganti Library: akun/login/history/
+  playlist). SATU WebView bersama untuk 3 tab web (sesi login sama,
+  RAM satu WebView Helio G35); WebView tetap hidup di belakang
+  lapisan Beranda opak + di-pause saat tidak terlihat, pindah tab web
+  memuat halaman tab tujuan (scroll tab sebelumnya tidak disimpan).
+  Cegatan watch berlaku semua tab web. Navbar sembunyi saat
+  fullscreen player / keyboard; miniplayer melayang di atas navbar.
+  Tap tab aktif: Beranda scroll ke atas, tab web scroll atas + reload.
+  Ikon navbar vector drawable sendiri (material-icons-core tidak
+  diasumsikan punya ikon yang dibutuhkan). Rilis ini juga bukti
+  panel update v0.3.1 di HP user (asset STube-v0.4.0.apk).

@@ -30,12 +30,15 @@ import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxHeight
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.WindowInsets
+import androidx.compose.foundation.layout.ime
 import androidx.compose.foundation.layout.navigationBarsPadding
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.statusBarsPadding
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.lazy.LazyColumn
+import androidx.compose.foundation.lazy.rememberLazyListState
 import androidx.compose.foundation.lazy.LazyRow
 import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.shape.CircleShape
@@ -79,6 +82,7 @@ import androidx.compose.ui.graphics.asImageBitmap
 import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.res.painterResource
 import androidx.compose.ui.text.TextStyle
 import androidx.compose.ui.text.font.FontWeight
@@ -118,6 +122,14 @@ class MainActivity : ComponentActivity() {
                     modifier = Modifier
                         .fillMaxSize()
                         .background(Tokens.BackgroundBrush)
+                        .pointerInput(Unit) {
+                            awaitPointerEventScope {
+                                while (true) {
+                                    awaitPointerEvent().changes
+                                        .forEach { it.consume() }
+                                }
+                            }
+                        }
                 ) {
                     STubeApp()
                 }
@@ -131,6 +143,13 @@ private fun formatMb(bytes: Long): String =
     String.format(java.util.Locale("id", "ID"), "%.1f MB", bytes / 1_000_000.0)
 
 private data class Category(val label: String, val query: String?)
+
+private enum class AppTab(val label: String, val iconRes: Int, val webUrl: String?) {
+    BERANDA("Beranda", R.drawable.ic_nav_home, null),
+    SARAN("Saran", R.drawable.ic_nav_spark, WEB_TAB_SARAN),
+    RIWAYAT("Riwayat", R.drawable.ic_nav_history, WEB_TAB_RIWAYAT),
+    PROFIL("Profil", R.drawable.ic_nav_person, WEB_TAB_PROFIL)
+}
 
 private val Categories = listOf(
     Category("Semua", null),
@@ -156,7 +175,13 @@ fun STubeApp() {
     var updateJob by remember { mutableStateOf<Job?>(null) }
     var fullscreen by remember { mutableStateOf(false) }
     var category by remember { mutableStateOf(Categories.first()) }
-    var showWebFeed by remember { mutableStateOf(false) }
+    var tab by remember { mutableStateOf(AppTab.BERANDA) }
+    var webOpened by remember { mutableStateOf(false) }
+    var lastWebTab by remember { mutableStateOf(AppTab.SARAN) }
+    var webReloadSignal by remember { mutableStateOf(0) }
+    val homeListState = rememberLazyListState()
+    val imeBottom = WindowInsets.ime.getBottom(LocalDensity.current)
+    val showNavbar = !fullscreen && imeBottom == 0
 
     fun load(block: suspend () -> List<VideoItem>) {
         loading = true
@@ -205,7 +230,7 @@ fun STubeApp() {
     fun submitSearch() {
         val q = query.trim()
         if (q.isBlank()) return
-        showWebFeed = false
+        tab = AppTab.BERANDA
         category = Categories.first()
         load { ExtractorRepo.search(q) }
     }
@@ -336,31 +361,23 @@ fun STubeApp() {
                         onSearch = { submitSearch() },
                         onClear = {
                             query = ""
-                            showWebFeed = false
+                            tab = AppTab.BERANDA
                             category = Categories.first()
                             load { ExtractorRepo.trending() }
                         },
                         modifier = Modifier.weight(1f)
                     )
                 }
+                if (tab == AppTab.BERANDA) {
                 LazyRow(
                     contentPadding = PaddingValues(horizontal = Tokens.ScreenMargin),
                     horizontalArrangement = Arrangement.spacedBy(Tokens.SpaceSm)
                 ) {
-                    item {
-                        CategoryChip(
-                            label = "Saran",
-                            selected = showWebFeed
-                        ) {
-                            showWebFeed = true
-                        }
-                    }
                     items(Categories, key = { it.label }) { item ->
                         CategoryChip(
                             label = item.label,
-                            selected = !showWebFeed && item == category
+                            selected = item == category
                         ) {
-                            showWebFeed = false
                             category = item
                             query = ""
                             val q = item.query
@@ -373,20 +390,36 @@ fun STubeApp() {
                     }
                 }
                 Spacer(Modifier.height(Tokens.SpaceMd))
+                }
             }
 
             Box(modifier = Modifier.weight(1f)) {
-                if (showWebFeed) {
+                // Satu WebView bersama tetap hidup setelah tab web
+                // pertama dibuka (sesi + halaman tidak hilang saat
+                // mampir ke Beranda), ditutup lapisan Beranda yang
+                // opak saat tidak terlihat dan di-pause di dalamnya.
+                if (webOpened) {
                     WebFeedScreen(
+                        targetUrl = (tab.webUrl ?: lastWebTab.webUrl) ?: WEB_TAB_SARAN,
+                        visible = tab != AppTab.BERANDA,
+                        reloadSignal = webReloadSignal,
                         paused = playerState.mode == PlayerMode.EXPANDED,
-                        backEnabled = playerState.mode != PlayerMode.EXPANDED,
+                        backEnabled = tab != AppTab.BERANDA &&
+                            playerState.mode != PlayerMode.EXPANDED,
                         onWatchVideo = { openVideoId(it) },
-                        onExit = { showWebFeed = false },
-                        modifier = Modifier.fillMaxSize()
+                        onExit = { tab = AppTab.BERANDA },
+                        modifier = Modifier
+                            .fillMaxSize()
+                            .padding(bottom = Tokens.NavClearance)
                     )
                 }
+                if (tab == AppTab.BERANDA) {
+                Box(
+                    modifier = Modifier
+                        .fillMaxSize()
+                        .background(Tokens.BackgroundBrush)
+                ) {
                 when {
-                    showWebFeed -> Unit
                     loading -> SkeletonList()
                     error != null -> Column(
                         modifier = Modifier
@@ -413,6 +446,7 @@ fun STubeApp() {
                         modifier = Modifier.align(Alignment.Center)
                     )
                     else -> LazyColumn(
+                        state = homeListState,
                         modifier = Modifier.fillMaxSize(),
                         contentPadding = PaddingValues(
                             horizontal = Tokens.ScreenMargin,
@@ -425,6 +459,8 @@ fun STubeApp() {
                         }
                         item { Spacer(Modifier.height(Tokens.BottomClearance)) }
                     }
+                }
+                }
                 }
                 if (opening) {
                     Row(
@@ -489,18 +525,53 @@ fun STubeApp() {
                     .align(Alignment.BottomCenter)
                     .navigationBarsPadding()
                     .padding(
-                        horizontal = Tokens.SpaceSm,
-                        vertical = Tokens.SpaceSm
+                        start = Tokens.SpaceSm,
+                        end = Tokens.SpaceSm,
+                        top = Tokens.SpaceSm,
+                        bottom = if (showNavbar) {
+                            Tokens.NavClearance
+                        } else {
+                            Tokens.SpaceSm
+                        }
                     ),
                 onExpand = { PlayerController.setMode(PlayerMode.EXPANDED) },
                 onClose = { PlayerController.stop(context) }
             )
         }
-    }
 
+        if (showNavbar && playerState.mode != PlayerMode.EXPANDED) {
+        BottomNavbar(
+            selected = tab,
+            onSelect = { picked ->
+                if (picked == tab) {
+                    if (picked == AppTab.BERANDA) {
+                        scope.launch {
+                            homeListState.animateScrollToItem(0)
+                        }
+                    } else {
+                        webReloadSignal++
+                    }
+                } else {
+                    tab = picked
+                    if (picked != AppTab.BERANDA) {
+                            webOpened = true
+                            lastWebTab = picked
+                        }
+                }
+            },
+            modifier = Modifier
+                .align(Alignment.BottomCenter)
+                .navigationBarsPadding()
+                .padding(
+                    horizontal = Tokens.SpaceLg,
+                    vertical = Tokens.SpaceMd
+                )
+        )
+    }
+}
     // Error membuka video dari feed WebView harus tetap terlihat;
     // daftar native sedang tertutup layar Saran.
-    if (showWebFeed && error != null) {
+    if (tab != AppTab.BERANDA && error != null) {
         AlertDialog(
             onDismissRequest = { error = null },
             title = { Text("Gagal membuka video") },
@@ -1551,4 +1622,63 @@ fun formatCount(count: Long): String = when {
     count >= 1_000_000 -> "%.1f jt".format(count / 1_000_000.0)
     count >= 1_000 -> "%.1f rb".format(count / 1_000.0)
     else -> count.toString()
+}
+
+/**
+ * Navbar bawah pill glass melayang (mockup B pilihan user 2026-12-23):
+ * Beranda / Saran / Riwayat / Profil. Fake glass translucent + border,
+ * tab aktif aksen merah solid. Miniplayer melayang di atasnya.
+ */
+@Composable
+private fun BottomNavbar(
+    selected: AppTab,
+    onSelect: (AppTab) -> Unit,
+    modifier: Modifier = Modifier
+) {
+    Row(
+        modifier = modifier
+            .fillMaxWidth()
+            .height(Tokens.NavHeight)
+            .clip(RoundedCornerShape(Tokens.RadiusPill))
+            .background(Tokens.GlassFillStrong)
+            .border(
+                Tokens.BorderWidth,
+                Tokens.GlassBorder,
+                RoundedCornerShape(Tokens.RadiusPill)
+            )
+            .padding(horizontal = Tokens.SpaceSm),
+        verticalAlignment = Alignment.CenterVertically
+    ) {
+        AppTab.entries.forEach { item ->
+            val active = item == selected
+            Column(
+                modifier = Modifier
+                    .weight(1f)
+                    .clip(RoundedCornerShape(Tokens.RadiusPill))
+                    .background(
+                        if (active) {
+                            Tokens.Accent.copy(alpha = 0.16f)
+                        } else {
+                            Color.Transparent
+                        }
+                    )
+                    .clickable { onSelect(item) }
+                    .padding(vertical = Tokens.SpaceSm),
+                horizontalAlignment = Alignment.CenterHorizontally
+            ) {
+                Icon(
+                    painter = painterResource(item.iconRes),
+                    contentDescription = item.label,
+                    tint = if (active) Tokens.Accent else Tokens.TextSecondary,
+                    modifier = Modifier.size(Tokens.NavIconSize)
+                )
+                Text(
+                    item.label,
+                    fontSize = Tokens.TextCaption,
+                    fontWeight = if (active) FontWeight.Bold else FontWeight.Normal,
+                    color = if (active) Tokens.TextPrimary else Tokens.TextSecondary
+                )
+            }
+        }
+    }
 }

@@ -63,7 +63,10 @@ import androidx.compose.ui.window.Dialog
  * window.open/OAuth ditangani di dalam WebView, sesi persisten
  * (cookie di-flush). Login opsional; tanpa login feed umum tetap jalan.
  */
-private const val WEB_FEED_HOME = "https://m.youtube.com/"
+const val WEB_TAB_SARAN = "https://m.youtube.com/"
+const val WEB_TAB_RIWAYAT = "https://m.youtube.com/feed/history"
+const val WEB_TAB_PROFIL = "https://m.youtube.com/feed/you"
+private const val WEB_FEED_HOME = WEB_TAB_SARAN
 private const val WEB_FEED_TAG = "STubeWeb"
 private const val DEFAULT_USER_AGENT =
     "Mozilla/5.0 (Linux; Android 14) AppleWebKit/537.36 " +
@@ -177,6 +180,9 @@ private const val CLICK_HOOK_SCRIPT = """
 
 @Composable
 fun WebFeedScreen(
+    targetUrl: String,
+    visible: Boolean,
+    reloadSignal: Int,
     paused: Boolean,
     backEnabled: Boolean,
     onWatchVideo: (String) -> Unit,
@@ -381,14 +387,41 @@ fun WebFeedScreen(
 
                 override fun onCloseWindow(window: WebView) = closePopup()
             }
-            loadUrl(WEB_FEED_HOME)
+            loadUrl(targetUrl)
         }
+    }
+
+    // Satu WebView bersama untuk tab Saran/Riwayat/Profil: sesi login
+    // sama persis (cookie yang sama) dan RAM hanya satu WebView.
+    // Pindah tab web memuat halaman tab tujuan; posisi scroll tab
+    // sebelumnya tidak dipertahankan.
+    LaunchedEffect(targetUrl) {
+        val current = webView.url?.let { Uri.parse(it) }
+        val target = Uri.parse(targetUrl)
+        val currentPath = current?.path?.trimEnd('/').orEmpty()
+        val targetPath = target.path?.trimEnd('/').orEmpty()
+        if (current == null || currentPath != targetPath) {
+            webView.loadUrl(targetUrl)
+        }
+    }
+
+    // Tap tab yang sedang aktif: kembali ke atas + muat ulang halaman
+    // tab itu (atau kembali ke halaman tab bila sedang masuk halaman
+    // lain di dalam WebView, mis. halaman channel).
+    LaunchedEffect(reloadSignal) {
+        if (reloadSignal == 0) return@LaunchedEffect
+        val currentPath = webView.url?.let { Uri.parse(it).path }
+            ?.trimEnd('/').orEmpty()
+        val targetPath = Uri.parse(targetUrl).path?.trimEnd('/').orEmpty()
+        webView.scrollTo(0, 0)
+        if (currentPath == targetPath) webView.reload()
+        else webView.loadUrl(targetUrl)
     }
 
     // Player expanded menutupi feed: WebView tidur, tidak makan CPU
     // dan tidak mungkin bunyi di belakang player native.
-    LaunchedEffect(paused) {
-        if (paused) webView.onPause() else webView.onResume()
+    LaunchedEffect(paused, visible) {
+        if (paused || !visible) webView.onPause() else webView.onResume()
     }
 
     DisposableEffect(Unit) {
