@@ -476,6 +476,10 @@ fun STubeApp() {
     var updateCheckFailed by remember { mutableStateOf(false) }
     var updateCheckJob by remember { mutableStateOf<Job?>(null) }
     var fullscreen by rememberSaveable { mutableStateOf(false) }
+    // Sheet komentar Rilis D: state di-hoist agar matriks
+    // back (BackPolicy.playerSheetOpen) sungguhan terisi,
+    // bukan sheet komponen yang menebak back sendiri.
+    var commentsOpen by remember { mutableStateOf(false) }
     var category by remember { mutableStateOf(Categories.first()) }
     // Sesi aplikasi ini: minat sesaat dipisah dari profil jangka
     // panjang. Sumber daftar/putar dicatat sebagai sinyal selera.
@@ -2073,8 +2077,9 @@ fun STubeApp() {
     // yang urutannya bergantung registrasi. Dialog/sheet
     // komponen (AlertDialog/ModalBottomSheet kualitas)
     // menangani back-nya sendiri di jendelanya; aksi
-    // CLOSE_DIALOG_OR_SHEET/CLOSE_PLAYER_SHEET di tabel
-    // untuk sheet komentar tahap berikut. WebFeed menangani
+    // CLOSE_DIALOG_OR_SHEET di tabel untuk dialog komponen;
+    // CLOSE_PLAYER_SHEET = sheet komentar Rilis D (overlay
+    // sendiri, ditutup handler ini sesuai tabel). WebFeed menangani
     // popup/goBack di dalam WebView hanya saat tidak ada
     // lapisan native di atasnya (backEnabled di bawah).
     // Fullscreen dipulihkan rememberSaveable sesudah recreate
@@ -2096,6 +2101,8 @@ fun STubeApp() {
                 updateCheckStatus != null ||
                 (tab != AppTab.BERANDA && error != null),
             fullscreen = fullscreen,
+            playerSheetOpen = commentsOpen &&
+                playerState.mode == PlayerMode.EXPANDED,
             playerExpanded =
                 playerState.mode == PlayerMode.EXPANDED,
             searchOpen = searchOpen,
@@ -2111,7 +2118,6 @@ fun STubeApp() {
     BackHandler(
         enabled = backAction != BackAction.EXIT_APP &&
             backAction != BackAction.CLOSE_DIALOG_OR_SHEET &&
-            backAction != BackAction.CLOSE_PLAYER_SHEET &&
             backAction != BackAction.CLOSE_WEB_POPUP &&
             backAction != BackAction.WEB_GO_BACK &&
             // Tab web tanpa lapisan: WebFeed yang memutuskan
@@ -2128,6 +2134,8 @@ fun STubeApp() {
                 (context as? Activity)?.requestedOrientation =
                     ActivityInfo.SCREEN_ORIENTATION_PORTRAIT
             }
+            BackAction.CLOSE_PLAYER_SHEET ->
+                commentsOpen = false
             BackAction.MINIMIZE_PLAYER ->
                 PlayerController.setMode(PlayerMode.MINI)
             BackAction.CLOSE_SEARCH -> searchOpen = false
@@ -2822,6 +2830,8 @@ fun STubeApp() {
                             ActivityInfo.SCREEN_ORIENTATION_PORTRAIT
                         }
                 },
+                commentsOpen = commentsOpen,
+                onCommentsOpenChange = { commentsOpen = it },
                 onMinimize = { PlayerController.setMode(PlayerMode.MINI) },
                 onBackground = {
                     PlayerController.setMode(PlayerMode.MINI)
@@ -3950,6 +3960,428 @@ private fun DescriptionBlock(state: PlayerUiState) {
     }
 }
 
+/**
+ * Kartu preview komentar Rilis D (pilihan user: seperti
+ * YouTube ori): header jumlah (hanya sesudah fetch, API
+ * tidak memberi count gratis), komentar teratas 2 baris,
+ * ketuk kartu = sheet semua komentar. Keadaan muat/gagal/
+ * dinonaktifkan/kosong jujur, kartu tidak pernah mati diam.
+ */
+@Composable
+private fun CommentsPreviewCard(
+    data: CommentsData?,
+    loading: Boolean,
+    error: String?,
+    onOpen: () -> Unit
+) {
+    Spacer(Modifier.height(Tokens.SpaceSm))
+    Column(
+        modifier = Modifier
+            .fillMaxWidth()
+            .clip(RoundedCornerShape(Tokens.RadiusThumb))
+            .background(Tokens.GlassFill)
+            .border(
+                Tokens.BorderWidth, Tokens.GlassBorder,
+                RoundedCornerShape(Tokens.RadiusThumb)
+            )
+            .clickable { onOpen() }
+            .padding(Tokens.SpaceMd)
+    ) {
+        Text(
+            buildString {
+                append("Komentar")
+                if (data != null && data.count > 0) {
+                    append("  ")
+                    append(formatCount(data.count.toLong()))
+                }
+            },
+            color = Tokens.TextPrimary,
+            fontSize = Tokens.TextMeta,
+            fontWeight = FontWeight.SemiBold
+        )
+        Spacer(Modifier.height(Tokens.SpaceSm))
+        val preview = CommentsMerge.preview(data)
+        when {
+            preview != null -> Row(
+                verticalAlignment = Alignment.Top
+            ) {
+                ChannelAvatar(
+                    preview.author, preview.avatar,
+                    Tokens.AvatarSizeSmall
+                )
+                Spacer(Modifier.width(Tokens.SpaceSm))
+                Column(modifier = Modifier.weight(1f)) {
+                    Text(
+                        preview.author,
+                        color = Tokens.TextSecondary,
+                        fontSize = Tokens.TextCaption,
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis
+                    )
+                    Text(
+                        preview.text,
+                        color = Tokens.TextPrimary,
+                        fontSize = Tokens.TextMeta,
+                        maxLines = 2,
+                        overflow = TextOverflow.Ellipsis
+                    )
+                }
+            }
+            data?.disabled == true -> Text(
+                "Komentar dinonaktifkan untuk video ini.",
+                color = Tokens.TextSecondary,
+                fontSize = Tokens.TextMeta
+            )
+            error != null -> Text(
+                "Komentar gagal dimuat. Ketuk untuk coba lagi.",
+                color = Tokens.Error,
+                fontSize = Tokens.TextMeta
+            )
+            data != null -> Text(
+                "Belum ada komentar.",
+                color = Tokens.TextSecondary,
+                fontSize = Tokens.TextMeta
+            )
+            else -> Text(
+                if (loading) {
+                    "Memuat komentar\u2026"
+                } else {
+                    "Ketuk untuk melihat komentar."
+                },
+                color = Tokens.TextSecondary,
+                fontSize = Tokens.TextMeta
+            )
+        }
+    }
+}
+
+@Composable
+private fun CommentRow(
+    item: CommentItem,
+    onSeek: (Int) -> Unit
+) {
+    Row(
+        modifier = Modifier.fillMaxWidth(),
+        verticalAlignment = Alignment.Top
+    ) {
+        ChannelAvatar(
+            item.author, item.avatar, Tokens.AvatarSizeSmall
+        )
+        Spacer(Modifier.width(Tokens.SpaceSm))
+        Column(modifier = Modifier.weight(1f)) {
+            Text(
+                buildString {
+                    append(item.author)
+                    item.textualDate?.let {
+                        append("  \u2022  ")
+                        append(it)
+                    }
+                    if (item.edited) append("  (diedit)")
+                    if (item.pinned) append("  \u2022  disematkan")
+                    if (item.channelOwner) {
+                        append("  \u2022  pemilik channel")
+                    }
+                },
+                color = Tokens.TextSecondary,
+                fontSize = Tokens.TextCaption,
+                maxLines = 1,
+                overflow = TextOverflow.Ellipsis
+            )
+            if (item.text.isNotBlank()) {
+                Text(
+                    item.text,
+                    color = Tokens.TextPrimary,
+                    fontSize = Tokens.TextMeta
+                )
+            }
+            val meta = buildString {
+                if (item.likeCount > 0) {
+                    append("\u2665 ")
+                    append(formatCount(item.likeCount.toLong()))
+                }
+                if (item.heartedByUploader) {
+                    if (isNotEmpty()) append("  \u2022  ")
+                    append("disukai pembuat")
+                }
+                if (item.replyCount > 0) {
+                    if (isNotEmpty()) append("  \u2022  ")
+                    append(formatCount(item.replyCount.toLong()))
+                    append(" balasan")
+                }
+            }
+            if (meta.isNotEmpty()) {
+                Text(
+                    meta,
+                    color = Tokens.TextSecondary,
+                    fontSize = Tokens.TextCaption
+                )
+            }
+            if (item.streamPositionSec > 0) {
+                Spacer(Modifier.height(Tokens.SpaceXs))
+                Text(
+                    "\u25b6 " + formatDuration(
+                        item.streamPositionSec.toLong()
+                    ),
+                    color = Tokens.Accent,
+                    fontSize = Tokens.TextCaption,
+                    fontWeight = FontWeight.SemiBold,
+                    modifier = Modifier
+                        .clip(
+                            RoundedCornerShape(Tokens.RadiusPill)
+                        )
+                        .background(Tokens.GlassFill)
+                        .clickable {
+                            onSeek(item.streamPositionSec)
+                        }
+                        .padding(
+                            horizontal = Tokens.SpaceSm,
+                            vertical = Tokens.SpaceXs
+                        )
+                )
+            }
+        }
+    }
+}
+
+/**
+ * Sheet semua komentar: overlay sendiri (bukan
+ * ModalBottomSheet) agar back mengikuti matriks BackPolicy
+ * (CLOSE_PLAYER_SHEET) dan video tetap terlihat di atas
+ * seperti YouTube ori. Scrim ketuk / geser header ke bawah
+ * / tombol tutup / back = tutup. Pagination scroll dekat
+ * bawah, satu request, dedup id, error baris Coba lagi.
+ */
+@Composable
+private fun CommentsSheet(
+    data: CommentsData?,
+    loading: Boolean,
+    error: String?,
+    loadingMore: Boolean,
+    moreError: Boolean,
+    onClose: () -> Unit,
+    onRetry: () -> Unit,
+    onRetryMore: () -> Unit,
+    onLoadMore: () -> Unit,
+    onSeek: (Int) -> Unit
+) {
+    val listState = rememberLazyListState()
+    val nearEnd by remember {
+        derivedStateOf {
+            val info = listState.layoutInfo
+            val last = info.visibleItemsInfo.lastOrNull()
+                ?.index ?: 0
+            info.totalItemsCount > 0 &&
+                last >= info.totalItemsCount - 4
+        }
+    }
+    LaunchedEffect(
+        nearEnd, data?.items?.size, data?.nextPage,
+        loadingMore, moreError
+    ) {
+        if (nearEnd) onLoadMore()
+    }
+    var dragDownPx by remember { mutableStateOf(0f) }
+    val density = LocalDensity.current
+    Box(modifier = Modifier.fillMaxSize()) {
+        Box(
+            modifier = Modifier
+                .fillMaxSize()
+                .background(Tokens.ControlScrim)
+                .clickable { onClose() }
+        )
+        Column(
+            modifier = Modifier
+                .align(Alignment.BottomCenter)
+                .fillMaxWidth()
+                .fillMaxHeight(0.82f)
+                .graphicsLayer {
+                    translationY = dragDownPx.coerceAtLeast(0f)
+                }
+                .clip(
+                    RoundedCornerShape(
+                        topStart = Tokens.RadiusCard,
+                        topEnd = Tokens.RadiusCard
+                    )
+                )
+                .background(Tokens.Surface)
+                .border(
+                    Tokens.BorderWidth, Tokens.GlassBorder,
+                    RoundedCornerShape(
+                        topStart = Tokens.RadiusCard,
+                        topEnd = Tokens.RadiusCard
+                    )
+                )
+                .navigationBarsPadding()
+        ) {
+            Column(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .pointerInput(Unit) {
+                        detectVerticalDragGestures(
+                            onDragEnd = {
+                                if (dragDownPx > with(density) {
+                                        Tokens.SwipeDownThreshold
+                                            .toPx()
+                                    }
+                                ) {
+                                    onClose()
+                                }
+                                dragDownPx = 0f
+                            },
+                            onDragCancel = { dragDownPx = 0f }
+                        ) { change, dragAmount ->
+                            if (dragAmount > 0 ||
+                                dragDownPx > 0
+                            ) {
+                                change.consume()
+                                dragDownPx = (dragDownPx +
+                                    dragAmount).coerceAtLeast(0f)
+                            }
+                        }
+                    }
+                    .padding(
+                        horizontal = Tokens.SpaceLg,
+                        vertical = Tokens.SpaceMd
+                    )
+            ) {
+                Box(
+                    modifier = Modifier
+                        .align(Alignment.CenterHorizontally)
+                        .width(Tokens.SpaceXl)
+                        .height(Tokens.SpaceXs)
+                        .clip(
+                            RoundedCornerShape(Tokens.RadiusPill)
+                        )
+                        .background(Tokens.TrackInactive)
+                )
+                Spacer(Modifier.height(Tokens.SpaceSm))
+                Row(
+                    verticalAlignment = Alignment.CenterVertically
+                ) {
+                    Text(
+                        buildString {
+                            append("Komentar")
+                            if (data != null && data.count > 0) {
+                                append("  ")
+                                append(
+                                    formatCount(
+                                        data.count.toLong()
+                                    )
+                                )
+                            }
+                        },
+                        color = Tokens.TextPrimary,
+                        fontSize = Tokens.TextBody,
+                        fontWeight = FontWeight.Bold,
+                        modifier = Modifier.weight(1f)
+                    )
+                    IconButton(
+                        onClick = onClose,
+                        modifier = Modifier
+                            .size(Tokens.OverlayButtonSize)
+                    ) {
+                        Icon(
+                            Icons.Filled.Close,
+                            contentDescription = "Tutup komentar",
+                            tint = Tokens.TextPrimary,
+                            modifier = Modifier
+                                .size(Tokens.IconSize)
+                        )
+                    }
+                }
+            }
+            when {
+                data?.disabled == true -> Text(
+                    "Komentar dinonaktifkan untuk video ini.",
+                    color = Tokens.TextSecondary,
+                    fontSize = Tokens.TextMeta,
+                    modifier = Modifier.padding(Tokens.SpaceLg)
+                )
+                data == null && error != null -> Column(
+                    modifier = Modifier.padding(Tokens.SpaceLg)
+                ) {
+                    Text(
+                        error,
+                        color = Tokens.Error,
+                        fontSize = Tokens.TextMeta
+                    )
+                    TextButton(onClick = onRetry) {
+                        Text("Coba lagi", color = Tokens.Accent)
+                    }
+                }
+                data == null -> Row(
+                    modifier = Modifier.padding(Tokens.SpaceLg),
+                    verticalAlignment = Alignment.CenterVertically
+                ) {
+                    CircularProgressIndicator(
+                        modifier = Modifier
+                            .size(Tokens.IconSizeSmall),
+                        color = Tokens.Accent,
+                        strokeWidth = Tokens.SpaceXs
+                    )
+                    Spacer(Modifier.width(Tokens.SpaceSm))
+                    Text(
+                        "Memuat komentar\u2026",
+                        color = Tokens.TextSecondary,
+                        fontSize = Tokens.TextMeta
+                    )
+                }
+                data.items.isEmpty() -> Text(
+                    "Belum ada komentar.",
+                    color = Tokens.TextSecondary,
+                    fontSize = Tokens.TextMeta,
+                    modifier = Modifier.padding(Tokens.SpaceLg)
+                )
+                else -> LazyColumn(
+                    state = listState,
+                    modifier = Modifier.weight(1f),
+                    contentPadding = PaddingValues(
+                        horizontal = Tokens.SpaceLg,
+                        vertical = Tokens.SpaceSm
+                    ),
+                    verticalArrangement =
+                        Arrangement.spacedBy(Tokens.SpaceMd)
+                ) {
+                    items(data.items, key = { it.id }) { item ->
+                        CommentRow(item, onSeek)
+                    }
+                    if (loadingMore) {
+                        item {
+                            Text(
+                                "Memuat komentar berikut\u2026",
+                                color = Tokens.TextSecondary,
+                                fontSize = Tokens.TextMeta
+                            )
+                        }
+                    }
+                    if (moreError) {
+                        item {
+                            Row(
+                                verticalAlignment =
+                                    Alignment.CenterVertically
+                            ) {
+                                Text(
+                                    "Komentar berikut gagal " +
+                                        "dimuat.",
+                                    color = Tokens.Error,
+                                    fontSize = Tokens.TextMeta,
+                                    modifier = Modifier.weight(1f)
+                                )
+                                TextButton(onClick = onRetryMore) {
+                                    Text(
+                                        "Coba lagi",
+                                        color = Tokens.Accent
+                                    )
+                                }
+                            }
+                        }
+                    }
+                }
+            }
+        }
+    }
+}
+
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
 fun ExpandedPlayer(
@@ -3974,6 +4406,8 @@ fun ExpandedPlayer(
     onDismissOpenError: () -> Unit,
     onToggleAutoplay: () -> Unit,
     onToggleFullscreen: () -> Unit,
+    commentsOpen: Boolean = false,
+    onCommentsOpenChange: (Boolean) -> Unit = {},
     onMinimize: () -> Unit,
     onBackground: () -> Unit
 ) {
@@ -4010,6 +4444,114 @@ fun ExpandedPlayer(
     }
     // Video baru: kontrol tampil lagi.
     LaunchedEffect(state.url) { showControls = true }
+
+    // Komentar Rilis D: kartu preview + sheet. Fetch halaman
+    // pertama di latar 1,5 dtk sesudah video tampil (preview
+    // ala YouTube ori pilihan user), tidak menahan ekstraksi/
+    // playback; ganti video membatalkan lewat key LaunchedEffect
+    // + state remember per URL. Sheet memakai data sama.
+    var commentsData by remember(state.url) {
+        mutableStateOf<CommentsData?>(null)
+    }
+    var commentsLoading by remember(state.url) {
+        mutableStateOf(false)
+    }
+    var commentsError by remember(state.url) {
+        mutableStateOf<String?>(null)
+    }
+    var commentsLoadingMore by remember(state.url) {
+        mutableStateOf(false)
+    }
+    var commentsMoreError by remember(state.url) {
+        mutableStateOf(false)
+    }
+    val commentsScope = rememberCoroutineScope()
+    fun loadComments(force: Boolean = false) {
+        if (commentsLoading) return
+        val url = state.url
+        if (url.isBlank()) return
+        commentsLoading = true
+        commentsError = null
+        commentsScope.launch {
+            try {
+                val data = CommentsRepo.first(url, force)
+                if (url == state.url) commentsData = data
+            } catch (e: CancellationException) {
+                throw e
+            } catch (e: Exception) {
+                Log.w(
+                    "STubeComments",
+                    "first gagal: ${e.message}"
+                )
+                if (url == state.url) {
+                    commentsError = "Komentar gagal dimuat."
+                }
+            } finally {
+                if (url == state.url) commentsLoading = false
+            }
+        }
+    }
+    fun loadMoreComments() {
+        val data = commentsData ?: return
+        if (!CommentsMerge.shouldLoadMore(
+                hasNextPage = data.nextPage != null,
+                loadingMore = commentsLoadingMore,
+                moreError = commentsMoreError,
+                itemCount = data.items.size
+            )
+        ) return
+        commentsLoadingMore = true
+        commentsScope.launch {
+            try {
+                val updated = CommentsRepo.more(data)
+                if (updated.url == state.url) {
+                    commentsData = updated
+                }
+            } catch (e: CancellationException) {
+                throw e
+            } catch (e: Exception) {
+                Log.w(
+                    "STubeComments",
+                    "more gagal: ${e.message}"
+                )
+                if (data.url == state.url) {
+                    commentsMoreError = true
+                }
+            } finally {
+                if (data.url == state.url) {
+                    commentsLoadingMore = false
+                }
+            }
+        }
+    }
+    // Preview mengalah related (syarat merge roxmax):
+    // fetch komentar latar tidak berebut jaringan jittery
+    // dengan pembangunan antrean/related. Tunggu antrean
+    // selesai, batas 20 dtk sejalan deadline related;
+    // ketuk kartu manual tetap fetch langsung (niat user).
+    val queueBuildingNow by rememberUpdatedState(queueBuilding)
+    LaunchedEffect(state.url) {
+        onCommentsOpenChange(false)
+        val hit = CommentsRepo.cached(state.url)
+        if (hit != null) {
+            commentsData = hit
+        } else {
+            delay(1_500)
+            var waitedMs = 0L
+            while (queueBuildingNow && waitedMs < 20_000L) {
+                delay(500)
+                waitedMs += 500
+            }
+            if (waitedMs > 0L) {
+                Log.i(
+                    "STubeComments",
+                    "preview mengalah related ${waitedMs}ms " +
+                        "antreanMasihJalan=$queueBuildingNow"
+                )
+            }
+            loadComments()
+        }
+    }
 
     val fraction = if (state.durationMs > 0) {
         scrubFraction ?: (state.positionMs.toFloat() / state.durationMs)
@@ -4474,6 +5016,20 @@ fun ExpandedPlayer(
                             )
                         }
                         DescriptionBlock(state)
+                        CommentsPreviewCard(
+                            data = commentsData,
+                            loading = commentsLoading,
+                            error = commentsError
+                        ) {
+                                if (commentsData == null &&
+                                    !commentsLoading
+                                ) {
+                                    loadComments(
+                                        force = commentsError != null
+                                    )
+                                }
+                                onCommentsOpenChange(true)
+                            }
                         if (openError != null) {
                             Spacer(Modifier.height(Tokens.SpaceMd))
                             Row(
@@ -4706,6 +5262,30 @@ fun ExpandedPlayer(
                 item { Spacer(Modifier.height(Tokens.SpaceLg)) }
             }
         }
+    }
+
+    if (commentsOpen && !fullscreen) {
+        CommentsSheet(
+            data = commentsData,
+            loading = commentsLoading,
+            error = commentsError,
+            loadingMore = commentsLoadingMore,
+            moreError = commentsMoreError,
+            onClose = { onCommentsOpenChange(false) },
+            onRetry = {
+                CommentsRepo.evict(state.url)
+                loadComments(force = true)
+            },
+            onRetryMore = {
+                commentsMoreError = false
+                loadMoreComments()
+            },
+            onLoadMore = { loadMoreComments() },
+            onSeek = { sec ->
+                PlayerController.seekTo(sec * 1000L)
+                onCommentsOpenChange(false)
+            }
+        )
     }
 
     if (showSettings) {
