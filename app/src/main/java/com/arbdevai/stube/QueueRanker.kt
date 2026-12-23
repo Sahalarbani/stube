@@ -974,7 +974,8 @@ fun rankQueue(
     fun fill(
         target: Int,
         level: Int,
-        hardGateOnly: Boolean = false
+        hardGateOnly: Boolean = false,
+        desperateLeakToReserve: Boolean = false
     ): Int {
         var taken = 0
         while (selected.size < target && pool.isNotEmpty()) {
@@ -999,6 +1000,7 @@ fun rankQueue(
             // pelonggaran reserve akan mengambil mereka dulu
             // sampai 5 pertama terisi non-bocor.
             val desperate = if (best == null &&
+                desperateLeakToReserve &&
                 context.mode == QueueMode.CONNECTED &&
                 pool.isNotEmpty() &&
                 pool.all { it.leakGuard } &&
@@ -1065,7 +1067,10 @@ fun rankQueue(
     // varian lagu terakhir. Reserve belum penuh 20 bukan alasan
     // melonggarkan (bukti CI 51304311100: varian kedua lolos).
     val reserveTarget = displayCount + QueueLimits.RESERVE_SIZE
-    fill(reserveTarget, level = 0)
+    fill(
+        reserveTarget, level = 0,
+        desperateLeakToReserve = true
+    )
     var relaxationUsed = 0
     for (level in 1..3) {
         val reserveCount = selected.size - displayCount
@@ -1074,7 +1079,10 @@ fun rankQueue(
         ) {
             break
         }
-        val taken = fill(reserveTarget, level)
+        val taken = fill(
+            reserveTarget, level,
+            desperateLeakToReserve = true
+        )
         if (taken > 0 && level > relaxationUsed) relaxationUsed = level
     }
 
