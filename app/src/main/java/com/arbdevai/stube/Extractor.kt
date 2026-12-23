@@ -55,7 +55,10 @@ data class ResolvedVideo(
     // qualities gabungan agar langkah pemulihan bisa memilih
     // jalur format yang benar-benar berbeda.
     val progressiveQualities: List<QualityOption> = emptyList(),
-    val bestAudioUrl: String? = null
+    val bestAudioUrl: String? = null,
+    // DASH tahap 1: metadata adaptif tersimpan, BELUM dipakai
+    // memutar. null = ditolak, alasan ter-log STubeDash.
+    val adaptive: AdaptiveMetadata? = null
 )
 
 /**
@@ -240,6 +243,9 @@ object ExtractorRepo {
                 }
             }
 
+        // DASH tahap 1: nilai metadata adaptif, log eligible/
+        // alasan tolak nyata. Perilaku putar TIDAK berubah.
+        val adaptive = evaluateAdaptive(info)
         val qualities = byHeight.values.sortedByDescending { it.height }
         check(qualities.isNotEmpty()) { "Tidak ada stream yang bisa diputar" }
 
@@ -256,7 +262,81 @@ object ExtractorRepo {
             uploaderAvatar = info.uploaderAvatars.maxByOrNull { it.width }?.url,
             progressiveQualities = progressiveByHeight.values
                 .sortedByDescending { it.height },
-            bestAudioUrl = bestAudio?.content
+            bestAudioUrl = bestAudio?.content,
+            adaptive = adaptive
         )
+    }
+}
+
+/**
+ * Petakan stream extractor ke metadata adaptif DASH tahap 1.
+ * API exact NewPipeExtractor v0.27.2 (artefak JitPack
+ * diverifikasi): Stream.content/isUrl/format/deliveryMethod/
+ * manifestUrl/itagItem; ItagItem codec/bitrate/width/height/
+ * fps/init+index range/contentLength/sampleRate/
+ * audioChannels/xtags/approxDurationMs.
+ */
+private fun evaluateAdaptive(info: StreamInfo): AdaptiveMetadata? {
+    fun videoRaw(s: org.schabi.newpipe.extractor.stream.VideoStream) =
+        RawAdaptiveStream(
+            itag = s.itag, url = s.content, isUrl = s.isUrl,
+            manifestUrl = s.manifestUrl,
+            deliveryMethod = s.deliveryMethod?.name,
+            formatName = s.format?.name,
+            mimeType = s.format?.mimeType,
+            codec = s.itagItem?.codec ?: s.codec,
+            bitrate = s.itagItem?.bitrate ?: s.bitrate,
+            width = s.itagItem?.width ?: s.width,
+            height = s.itagItem?.height ?: s.height,
+            fps = s.itagItem?.fps ?: s.fps,
+            initStart = (s.itagItem?.initStart ?: s.initStart).toLong(),
+            initEnd = (s.itagItem?.initEnd ?: s.initEnd).toLong(),
+            indexStart = (s.itagItem?.indexStart ?: s.indexStart).toLong(),
+            indexEnd = (s.itagItem?.indexEnd ?: s.indexEnd).toLong(),
+            contentLength = s.itagItem?.contentLength ?: -1,
+            xtags = s.itagItem?.xtags
+        )
+    fun audioRaw(s: org.schabi.newpipe.extractor.stream.AudioStream) =
+        RawAdaptiveStream(
+            itag = s.itag, url = s.content, isUrl = s.isUrl,
+            manifestUrl = s.manifestUrl,
+            deliveryMethod = s.deliveryMethod?.name,
+            formatName = s.format?.name,
+            mimeType = s.format?.mimeType,
+            codec = s.itagItem?.codec ?: s.codec,
+            bitrate = s.itagItem?.bitrate ?: s.bitrate,
+            sampleRate = s.itagItem?.sampleRate ?: 0,
+            audioChannels = s.itagItem?.audioChannels ?: 0,
+            initStart = (s.itagItem?.initStart ?: s.initStart).toLong(),
+            initEnd = (s.itagItem?.initEnd ?: s.initEnd).toLong(),
+            indexStart = (s.itagItem?.indexStart ?: s.indexStart).toLong(),
+            indexEnd = (s.itagItem?.indexEnd ?: s.indexEnd).toLong(),
+            contentLength = s.itagItem?.contentLength ?: -1,
+            xtags = s.itagItem?.xtags
+        )
+    val durationMs = info.videoOnlyStreams
+        .mapNotNull { it.itagItem?.approxDurationMs }
+        .firstOrNull { it > 0 } ?: (info.duration * 1000)
+    return when (val r = DashManifest.evaluate(
+        streamType = info.streamType.name,
+        durationMs = durationMs,
+        videoOnly = info.videoOnlyStreams.map(::videoRaw),
+        audio = info.audioStreams.map(::audioRaw)
+    )) {
+        is DashEligibility.Eligible -> {
+            Log.i(
+                "STubeDash",
+                "eligible codec=${r.metadata.codecFamily} " +
+                    "container=${r.metadata.container} " +
+                    "fps=${r.metadata.fps} " +
+                    "video=${r.metadata.video.map { it.height }} " +
+                    "audio=${r.metadata.audio.map { it.bitrate }}"
+            )
+            r.metadata
+        }
+        is DashEligibility.Rejected -> {
+            Log.i("STubeDash", "ditolak: ${r.reason}")
+            null
+        }
     }
 }
