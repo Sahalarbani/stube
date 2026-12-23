@@ -227,3 +227,10 @@
   fallback cache daftar terakhir per kunci (FeedCache, penanda
   jujur + Coba lagi), kosong = error + retry. Berlaku personal/
   trending/kategori/pencarian. Rumus saran/sinyal/DB tidak diubah.
+  Tambahan ANR klik (bukti DevMCP/stack user 16:07, input
+  dispatching timed out 30 dtk): diversifyQueue jalan sinkron di
+  main thread + token judul dihitung ulang kuadratik. Perbaikan:
+  antrean disusun Dispatchers.Default (openDiversified, semua
+  jalur klik Beranda/web/Riwayat), token inti+channel dihitung
+  sekali per video, Regex token dikompilasi sekali, antrean
+  dibatasi 40. Audit: DB klik lain sudah Dispatchers.IO.

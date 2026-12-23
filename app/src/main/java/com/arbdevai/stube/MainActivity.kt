@@ -409,17 +409,28 @@ fun STubeApp() {
         }
     }
 
+    // Antrean Berikutnya disusun di background, TIDAK di main
+    // thread saat klik (ANR 30 dtk terbukti stack user 16:07:
+    // VideoCard click -> diversifyQueue -> Regex.split berulang).
+    fun openDiversified(
+        video: VideoItem,
+        rest: List<VideoItem>,
+        source: PlaySource
+    ) {
+        if (opening) return
+        opening = true
+        scope.launch {
+            val queue = withContext(Dispatchers.Default) {
+                listOf(video) + diversifyQueue(rest)
+            }
+            opening = false
+            open(video, queue, 0, source = source)
+        }
+    }
+
     fun openFromList(video: VideoItem) {
-        // Berikutnya anti-bosan: bukan antrean mentah daftar yang
-        // diketuk (penuh varian judul sama), tapi disusun ulang
-        // beragam dengan video pilihan sebagai kepala.
         val rest = videos.filter { it.url != video.url }
-        open(
-            video,
-            listOf(video) + diversifyQueue(rest),
-            0,
-            source = listSource
-        )
+        openDiversified(video, rest, listSource)
     }
 
     fun playNext(autoplay: Boolean = false) {
@@ -450,13 +461,10 @@ fun STubeApp() {
             viewCount = 0,
             thumbnail = null
         )
-        open(
+        openDiversified(
             current,
-            listOf(current) + diversifyQueue(
-                videos.filter { it.url != current.url }
-            ),
-            0,
-            source = PlaySource.WEB
+            videos.filter { it.url != current.url },
+            PlaySource.WEB
         )
     }
 
@@ -999,11 +1007,8 @@ fun STubeApp() {
                             val rest = historyRecords
                                 .map { rec -> rec.toVideoItem() }
                                 .filter { it.url != picked.url }
-                            open(
-                                picked,
-                                listOf(picked) + diversifyQueue(rest),
-                                0,
-                                source = PlaySource.HISTORY
+                            openDiversified(
+                                picked, rest, PlaySource.HISTORY
                             )
                         },
                         onDelete = { record ->

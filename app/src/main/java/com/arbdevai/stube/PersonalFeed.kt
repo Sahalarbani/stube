@@ -61,9 +61,11 @@ private val StopWords = setOf(
 )
 
 /** Kata bermakna dari judul/query: huruf kecil, >= 3 huruf, bukan stopword. */
+private val TokenSplitRegex = Regex("[^a-z0-9]+")
+
 fun tasteTokens(text: String): List<String> =
     text.lowercase()
-        .split(Regex("[^a-z0-9]+"))
+        .split(TokenSplitRegex)
         .filter { it.length >= 3 && it !in StopWords }
 
 /** Inti judul untuk dedup varian lagu yang sama. */
@@ -84,9 +86,10 @@ fun titleCoreTokens(title: String): Set<String> {
  * "DJ SALAHKAH KITA SOUND VIRAL" vs "DJ FUNKOT SALAHKAH KITA ..."
  * berbagi inti {salahkah, kita} -> kemiripan tinggi.
  */
-fun titleSimilarity(a: String, b: String): Double {
-    val coreA = titleCoreTokens(a)
-    val coreB = titleCoreTokens(b)
+fun titleSimilarity(a: String, b: String): Double =
+    coreSimilarity(titleCoreTokens(a), titleCoreTokens(b))
+
+fun coreSimilarity(coreA: Set<String>, coreB: Set<String>): Double {
     if (coreA.isEmpty() || coreB.isEmpty()) return 0.0
     val shared = coreA.intersect(coreB).size
     return shared.toDouble() / min(coreA.size, coreB.size)
@@ -266,27 +269,45 @@ fun diversify(
     maxSameCore: Int = 2,
     maxPerChannel: Int = 3
 ): List<VideoItem> {
-    val remaining = scored.toMutableList()
-    val selected = mutableListOf<VideoItem>()
+    // Token inti + channel dihitung SEKALI per video. Versi lama
+    // menghitung ulang Regex.split tiap perbandingan (kuadratik)
+    // di main thread saat klik -> ANR 30 dtk (bukti stack user
+    // 2026-12-23 16:07, hotfix v0.8.1).
+    data class Entry(
+        val video: VideoItem,
+        val score: Double,
+        val core: Set<String>,
+        val channel: String
+    )
+    val remaining = scored.map { (video, score) ->
+        Entry(
+            video, score, titleCoreTokens(video.title),
+            video.uploader.trim().lowercase()
+        )
+    }.toMutableList()
+    val selected = mutableListOf<Entry>()
     while (remaining.isNotEmpty()) {
         var bestIndex = -1
         var bestAdjusted = Double.NEGATIVE_INFINITY
         var fallbackIndex = -1
         var fallbackAdjusted = Double.NEGATIVE_INFINITY
-        for ((index, pair) in remaining.withIndex()) {
-            val (video, score) = pair
-            val channel = video.uploader.trim().lowercase()
-            val channelCount = selected.count {
-                it.uploader.trim().lowercase() == channel &&
-                    channel.isNotBlank()
+        for ((index, entry) in remaining.withIndex()) {
+            var channelCount = 0
+            var sameCoreCount = 0
+            var maxSimilarity = 0.0
+            for (picked in selected) {
+                if (entry.channel.isNotBlank() &&
+                    picked.channel == entry.channel
+                ) {
+                    channelCount++
+                }
+                val similarity = coreSimilarity(entry.core, picked.core)
+                if (similarity > maxSimilarity) {
+                    maxSimilarity = similarity
+                }
+                if (similarity >= 0.45) sameCoreCount++
             }
-            val maxSimilarity = selected.maxOfOrNull {
-                titleSimilarity(video.title, it.title)
-            } ?: 0.0
-            val sameCoreCount = selected.count {
-                titleSimilarity(video.title, it.title) >= 0.45
-            }
-            val adjusted = score -
+            val adjusted = entry.score -
                 maxSimilarity * 6.0 -
                 channelCount * 1.5
             if (adjusted > fallbackAdjusted) {
@@ -305,9 +326,9 @@ fun diversify(
         }
         val pick = if (bestIndex >= 0) bestIndex else fallbackIndex
         if (pick < 0) break
-        selected.add(remaining.removeAt(pick).first)
+        selected.add(remaining.removeAt(pick))
     }
-    return selected
+    return selected.map { it.video }
 }
 
 /**
@@ -338,7 +359,7 @@ fun rankCandidates(
  */
 fun diversifyQueue(videos: List<VideoItem>): List<VideoItem> {
     val seen = mutableSetOf<String>()
-    val scored = videos
+    val scored = videos.take(40)
         .filter { video ->
             val id = videoIdOf(video.url)
             id == null || seen.add(id)

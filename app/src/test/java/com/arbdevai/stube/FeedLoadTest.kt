@@ -39,3 +39,22 @@ class FeedLoadTest {
             assertTrue(done.isEmpty())
         }
 }
+
+class DiversifyPerfTest {
+    @org.junit.Test
+    fun `diversify antrean besar selesai cepat dan terbatas`() {
+        val videos = (1..200).map { i ->
+            VideoItem(
+                url = "https://www.youtube.com/watch?v=vid$i",
+                title = "DJ Lagu Nomor $i Salahkah Kita Remix Viral",
+                uploader = "Channel ${i % 20}",
+                durationSec = 240, viewCount = 1000, thumbnail = null
+            )
+        }
+        val startedAt = System.currentTimeMillis()
+        val queue = diversifyQueue(videos)
+        val elapsed = System.currentTimeMillis() - startedAt
+        org.junit.Assert.assertTrue(queue.size <= 40)
+        org.junit.Assert.assertTrue("diversify ${elapsed}ms", elapsed < 2_000)
+    }
+}
