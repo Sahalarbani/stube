@@ -27,6 +27,9 @@ object MediaItems {
     const val EXTRA_VIEW_COUNT = "stube_view_count"
     const val EXTRA_EXTRACTION_MS = "stube_extraction_ms"
     const val EXTRA_DURATION_SEC = "stube_duration_sec"
+    const val EXTRA_DESCRIPTION = "stube_description"
+    const val EXTRA_LIKE_COUNT = "stube_like_count"
+    const val EXTRA_UPLOAD_DATE_MS = "stube_upload_date_ms"
     const val EXTRA_QUALITY_HEIGHT = "stube_quality_height"
     const val EXTRA_QUALITY_LABEL = "stube_quality_label"
     const val EXTRA_START_POSITION_MS = "stube_start_position_ms"
@@ -89,6 +92,11 @@ object MediaItems {
             putLong(EXTRA_VIEW_COUNT, video.viewCount)
             putLong(EXTRA_EXTRACTION_MS, video.extractionMs)
             putLong(EXTRA_DURATION_SEC, video.durationSec)
+            video.description?.let {
+                putString(EXTRA_DESCRIPTION, it)
+            }
+            putLong(EXTRA_LIKE_COUNT, video.likeCount)
+            putLong(EXTRA_UPLOAD_DATE_MS, video.uploadDateMs)
             putString(EXTRA_PLAY_SOURCE, source.key)
             putString(EXTRA_SESSION_ID, sessionId)
             putInt(EXTRA_QUALITY_HEIGHT, quality.height)
@@ -151,7 +159,12 @@ object MediaItems {
             viewCount = extras?.getLong(EXTRA_VIEW_COUNT) ?: 0,
             isLive = extras?.getBoolean(EXTRA_IS_LIVE) == true,
             uploaderAvatar = extras?.getString(EXTRA_UPLOADER_AVATAR),
-            uploaderUrl = extras?.getString(EXTRA_UPLOADER_URL)
+            uploaderUrl = extras?.getString(EXTRA_UPLOADER_URL),
+            description = extras?.getString(EXTRA_DESCRIPTION),
+            likeCount = extras?.getLong(EXTRA_LIKE_COUNT, -1)
+                ?: -1,
+            uploadDateMs = extras
+                ?.getLong(EXTRA_UPLOAD_DATE_MS, -1) ?: -1
         )
     }
 

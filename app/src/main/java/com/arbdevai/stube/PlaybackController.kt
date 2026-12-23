@@ -42,6 +42,9 @@ data class PlayerUiState(
     val isLive: Boolean = false,
     val uploaderAvatar: String? = null,
     val uploaderUrl: String? = null,
+    val description: String? = null,
+    val likeCount: Long = -1,
+    val uploadDateMs: Long = -1,
     val ended: Boolean = false,
     val playbackSpeed: Float = 1f,
     // Kebenaran antrean dari service (session extras), bukan
@@ -208,6 +211,14 @@ object PlayerController {
                 // mis. turun kualitas/audio saja): kualitas UI
                 // mengikuti, bukan tertinggal format lama.
                 _state.value = _state.value.copy(
+                    description = entry.description
+                        ?: _state.value.description,
+                    likeCount = if (entry.likeCount >= 0) {
+                        entry.likeCount
+                    } else _state.value.likeCount,
+                    uploadDateMs = if (entry.uploadDateMs > 0) {
+                        entry.uploadDateMs
+                    } else _state.value.uploadDateMs,
                     quality = qualityOf(item),
                     isDash = isDashItem(item),
                     buffering = current.playbackState ==
@@ -239,6 +250,9 @@ object PlayerController {
                     current.isCurrentMediaItemLive,
                 uploaderAvatar = entry.uploaderAvatar,
                 uploaderUrl = entry.uploaderUrl,
+                description = entry.description,
+                likeCount = entry.likeCount,
+                uploadDateMs = entry.uploadDateMs,
                 ended = false
             )
             Log.i(
@@ -541,6 +555,9 @@ object PlayerController {
                 connected.isCurrentMediaItemLive,
             uploaderAvatar = entry.uploaderAvatar,
             uploaderUrl = entry.uploaderUrl,
+            description = entry.description,
+            likeCount = entry.likeCount,
+            uploadDateMs = entry.uploadDateMs,
             ended = connected.playbackState == Player.STATE_ENDED,
             playbackSpeed = connected.playbackParameters.speed,
             hasNext = _state.value.hasNext,
@@ -579,6 +596,9 @@ object PlayerController {
                 mode = PlayerMode.EXPANDED,
                 title = video.title,
                 url = video.url,
+                description = video.description,
+                likeCount = video.likeCount,
+                uploadDateMs = video.uploadDateMs,
                 buffering = false,
                 error = "Tidak ada stream yang bisa diputar."
             )
@@ -600,6 +620,9 @@ object PlayerController {
             isLive = video.isLive,
             uploaderAvatar = video.uploaderAvatar,
             uploaderUrl = video.uploaderUrl,
+            description = video.description,
+            likeCount = video.likeCount,
+            uploadDateMs = video.uploadDateMs,
             playbackSpeed = _state.value.playbackSpeed,
             hasNext = _state.value.hasNext,
             hasPrevious = _state.value.hasPrevious,

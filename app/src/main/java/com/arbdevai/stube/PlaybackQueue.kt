@@ -15,7 +15,10 @@ data class QueueEntry(
     val viewCount: Long,
     val isLive: Boolean = false,
     val uploaderAvatar: String? = null,
-    val uploaderUrl: String? = null
+    val uploaderUrl: String? = null,
+    val description: String? = null,
+    val likeCount: Long = -1,
+    val uploadDateMs: Long = -1
 ) {
     fun toVideoItem(): VideoItem = VideoItem(
         url = url,

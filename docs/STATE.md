@@ -1033,7 +1033,30 @@
   Phone-proof BELUM: overlap log antar-refresh, refresh
   terasa ganti komposisi, append scroll, Nyambung tidak
   bocor video panjang asing 5 pertama.
-  CI B: merah 51356646288/51356722164 (2 test: inti
-  relevansi + bocor playbackOrder), merah 51357329474
-  (pool tipis), hijau 51357842400 + 51357880067 commit
-  c669a64. Rilis main sesudah ini. Phone-proof BELUM.
+- v0.14.0 RILIS C deskripsi LOKAL belum push (urutan roxmax
+  A navbar+back, B guard+refresh, C deskripsi, D komentar).
+  API exact NewPipeExtractor v0.27.2 diverifikasi artefak
+  JitPack resmi (review/stube-deskripsi-komentar-api.txt):
+  StreamInfo.description objek Description? (HTML YouTube,
+  wajib ?.content), likeCount -1 tak tersedia, uploadDate
+  DateWrapper?, TIDAK ada comment count di StreamInfo.
+  Nol request tambahan: description/likeCount/uploadDateMs
+  dari StreamInfo resolve yang sama, ikut ResolvedVideo ->
+  extras MediaItems -> QueueEntry -> PlayerUiState tiga jalur
+  (play manual, transisi antrean service, resync) agar
+  next/autoplay tidak tertinggal deskripsi lama. Cap 10.000
+  char extras sesi. Description.kt murni: stripHtml bersama
+  (ChannelRepo ikut, line break jaga, entitas, link teks
+  biasa), timestamp parse, tanggal relatif Indonesia.
+  UI blok glass bawah baris uploader: meta relatif + like
+  (sembunyi bila -1), preview 2 baris ketuk expand/tutup,
+  reset per URL, timestamp teks penuh aksen merah ketuk =
+  seek, kosong total blok tidak tampil. Tombol komentar
+  TIDAK dipasang mati di C; menyusul sheet D sesudah mockup
+  visual user. Test DescriptionTest 4. Phone-proof BELUM.
+  Audit lanjutan v0.14.0: @OptIn ExpandedPlayer yang tertimpa
+  blok deskripsi dipulihkan (compile error ModalBottomSheet),
+  timestamp menit>59 + guard luar-durasi + tolak abc1:23,
+  stripHtml entitas numerik/blok div-li, cap ter-log, cabang
+  error play() + transisi item-sama ikut segarkan field baru.
+  Test 6, validator hijau. Tetap LOKAL belum push/phone-proof.

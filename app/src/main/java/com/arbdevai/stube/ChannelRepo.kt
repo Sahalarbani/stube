@@ -261,7 +261,7 @@ object ChannelRepo {
                     .maxByOrNull { it.width }?.url,
                 streamCount = info.streamCount,
                 description = info.description?.content
-                    ?.let { stripHtml(it) }
+                    ?.let { DescriptionText.stripHtml(it) }
                     ?.takeIf { it.isNotBlank() },
                 videos = videos,
                 nextPage = info.nextPage
@@ -284,11 +284,4 @@ object ChannelRepo {
         items to more.nextPage
     }
 
-    private fun stripHtml(raw: String): String = raw
-        .replace(Regex("<br\\s*/?>", RegexOption.IGNORE_CASE), "\n")
-        .replace(Regex("<[^>]+>"), "")
-        .replace("&amp;", "&")
-        .replace("&quot;", "\"")
-        .replace("&#39;", "'")
-        .trim()
 }

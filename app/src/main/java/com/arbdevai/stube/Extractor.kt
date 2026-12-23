@@ -66,7 +66,12 @@ data class ResolvedVideo(
     // Related dari StreamInfo yang SAMA dengan resolve ini:
     // antrean Berikutnya tidak fetch StreamInfo kedua untuk
     // URL yang sama (akar related lambat, v0.9.9).
-    val relatedItems: List<VideoItem> = emptyList()
+    val relatedItems: List<VideoItem> = emptyList(),
+    // Rilis C deskripsi: dari StreamInfo yang sama, nol
+    // request tambahan. -1/null = tidak tersedia.
+    val description: String? = null,
+    val likeCount: Long = -1,
+    val uploadDateMs: Long = -1
 )
 
 /**
@@ -261,6 +266,19 @@ object ExtractorRepo {
         val qualities = byHeight.values.sortedByDescending { it.height }
         check(qualities.isNotEmpty()) { "Tidak ada stream yang bisa diputar" }
 
+        val description = DescriptionText.clean(
+            info.description?.content
+        )
+        if (description != null &&
+            description.length >= DescriptionText.MAX_CHARS
+        ) {
+            Log.w(
+                "STubeExtract",
+                "deskripsi dipotong cap " +
+                    "${DescriptionText.MAX_CHARS} char"
+            )
+        }
+
         ResolvedVideo(
             url = url,
             title = info.name,
@@ -280,7 +298,11 @@ object ExtractorRepo {
             relatedItems = info.relatedItems
                 .filterIsInstance<StreamInfoItem>()
                 .map { it.toItem() }
-                .also { RelatedCache.put(url, it) }
+                .also { RelatedCache.put(url, it) },
+            description = description,
+            likeCount = info.likeCount,
+            uploadDateMs = info.uploadDate?.instant
+                ?.toEpochMilli() ?: -1
         )
     }
 }

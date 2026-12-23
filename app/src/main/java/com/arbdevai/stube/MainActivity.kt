@@ -105,7 +105,11 @@ import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.platform.LocalFocusManager
 import androidx.compose.ui.res.painterResource
+import androidx.compose.ui.text.SpanStyle
+import androidx.compose.ui.text.TextLayoutResult
 import androidx.compose.ui.text.TextStyle
+import androidx.compose.ui.text.buildAnnotatedString
+import androidx.compose.ui.text.withStyle
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.input.ImeAction
 import androidx.compose.ui.text.style.TextOverflow
@@ -3830,6 +3834,122 @@ fun ActionPill(
     }
 }
 
+/**
+ * Blok deskripsi Rilis C: meta tanggal+like, preview 2 baris,
+ * ketuk expand/tutup, timestamp di teks penuh bisa ditekan
+ * (seek). Link eksternal teks biasa tahap 1.
+ */
+@Composable
+private fun DescriptionBlock(state: PlayerUiState) {
+    val desc = state.description
+    val relatif = DescriptionText.relativeUpload(
+        state.uploadDateMs, System.currentTimeMillis()
+    )
+    if (desc.isNullOrBlank() && relatif == null &&
+        state.likeCount < 0
+    ) return
+    var expanded by remember(state.url) { mutableStateOf(false) }
+    var layout by remember(state.url) {
+        mutableStateOf<TextLayoutResult?>(null)
+    }
+    Spacer(Modifier.height(Tokens.SpaceSm))
+    Column(
+        modifier = Modifier
+            .fillMaxWidth()
+            .clip(RoundedCornerShape(Tokens.RadiusThumb))
+            .background(Tokens.GlassFill)
+            .border(
+                Tokens.BorderWidth, Tokens.GlassBorder,
+                RoundedCornerShape(Tokens.RadiusThumb)
+            )
+            .padding(Tokens.SpaceMd)
+    ) {
+        val meta = listOfNotNull(
+            relatif,
+            if (state.likeCount >= 0) {
+                "\u2665 " + formatCount(state.likeCount)
+            } else null
+        ).joinToString("  \u2022  ")
+        if (meta.isNotEmpty()) {
+            Text(
+                meta,
+                color = Tokens.TextPrimary,
+                fontSize = Tokens.TextMeta,
+                fontWeight = FontWeight.SemiBold,
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .clickable(enabled = !desc.isNullOrBlank()) {
+                        expanded = !expanded
+                    }
+            )
+        }
+        if (!desc.isNullOrBlank()) {
+            if (meta.isNotEmpty()) {
+                Spacer(Modifier.height(Tokens.SpaceXs))
+            }
+            val annotated = remember(desc, expanded, state.durationMs) {
+                buildAnnotatedString {
+                    append(desc)
+                    if (expanded) {
+                        DescriptionText.timestamps(desc, state.durationMs).forEach { ts ->
+                            addStyle(
+                                SpanStyle(color = Tokens.Accent),
+                                ts.start, ts.end
+                            )
+                            addStringAnnotation(
+                                "ts", ts.ms.toString(),
+                                ts.start, ts.end
+                            )
+                        }
+                    }
+                }
+            }
+            Text(
+                annotated,
+                color = Tokens.TextSecondary,
+                fontSize = Tokens.TextMeta,
+                maxLines = if (expanded) Int.MAX_VALUE else 2,
+                overflow = TextOverflow.Ellipsis,
+                onTextLayout = { layout = it },
+                modifier = if (expanded) {
+                    // Teks penuh HANYA timestamp; toggle lewat
+                    // meta + baris Tutup eksplisit (roxmax:
+                    // jangan bergantung urutan konsumsi tap).
+                    Modifier.pointerInput(desc) {
+                        detectTapGestures { pos ->
+                            val l = layout ?: return@detectTapGestures
+                            val offset = l.getOffsetForPosition(pos)
+                            annotated.getStringAnnotations(
+                                "ts", offset, offset
+                            ).firstOrNull()?.item?.toLongOrNull()
+                                ?.let { ts ->
+                                    val max = state.durationMs
+                                    PlayerController.seekTo(
+                                        if (max > 0) {
+                                            ts.coerceAtMost(max)
+                                        } else ts
+                                    )
+                                }
+                        }
+                    }
+                } else {
+                    Modifier.clickable { expanded = true }
+                }
+            )
+            Text(
+                if (expanded) "Tutup" else "\u2026selengkapnya",
+                color = Tokens.TextPrimary,
+                fontSize = Tokens.TextMeta,
+                fontWeight = FontWeight.SemiBold,
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .clickable { expanded = !expanded }
+                    .padding(top = Tokens.SpaceXs)
+            )
+        }
+    }
+}
+
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
 fun ExpandedPlayer(
@@ -4353,6 +4473,7 @@ fun ExpandedPlayer(
                                 modifier = Modifier.weight(1f)
                             )
                         }
+                        DescriptionBlock(state)
                         if (openError != null) {
                             Spacer(Modifier.height(Tokens.SpaceMd))
                             Row(
