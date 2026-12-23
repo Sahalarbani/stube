@@ -174,3 +174,5 @@
   .gitignore (pola Sboard: secret, tidak di-commit).
 - CI 51273566439 merah: task unit test harus :app:testReleaseUnitTest
   (tanpa prefix modul = task tidak ditemukan di root project).
+- CI 51273839889 merah: :app:testReleaseUnitTest juga tidak ada di
+  AGP 9.1.1 proyek ini; dicoba :app:testDebugUnitTest + dump task.
