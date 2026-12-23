@@ -107,6 +107,7 @@ import androidx.compose.ui.viewinterop.AndroidView
 import androidx.media3.ui.AspectRatioFrameLayout
 import androidx.media3.ui.PlayerView
 import kotlinx.coroutines.CancellationException
+import kotlinx.coroutines.Deferred
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.NonCancellable
@@ -115,6 +116,7 @@ import kotlinx.coroutines.launch
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.async
+import kotlinx.coroutines.cancel
 import kotlinx.coroutines.withContext
 import kotlinx.coroutines.withTimeoutOrNull
 import okhttp3.OkHttpClient
@@ -360,6 +362,10 @@ fun STubeApp() {
         mutableStateOf<List<VideoItem>>(emptyList())
     }
     var queueNotice by remember { mutableStateOf<String?>(null) }
+    // Notice fallback related (pencarian benih) tetap tampil
+    // walau antrean terisi: user harus tahu related gagal dan
+    // bisa Coba lagi; applyQueueResult tidak menghapusnya.
+    var queueNoticeSticky by remember { mutableStateOf(false) }
     var queueBuilding by remember { mutableStateOf(false) }
     var queueJob by remember { mutableStateOf<Job?>(null) }
     var queueGeneration by remember { mutableStateOf(0) }
@@ -579,7 +585,7 @@ fun STubeApp() {
         queue = listOf(video) + result.playbackOrder
         queueDisplayCount = result.display.size
         if (result.playbackOrder.isNotEmpty()) {
-            queueNotice = null
+            if (!queueNoticeSticky) queueNotice = null
         } else if (result.heldReserve.isNotEmpty()) {
             // Gerbang keras menahan semua kandidat provisional:
             // jujur menunggu related, bukan posisi 1 tebakan.
@@ -607,11 +613,17 @@ fun STubeApp() {
      * (ANR v0.8.0). Timeout per sumber 25 dtk, total 30 dtk
      * (nilai realistis jaringan packet-loss user, v0.8.2).
      */
-    fun startQueueBuild(video: VideoItem, existing: List<VideoItem>) {
+    fun startQueueBuild(
+        video: VideoItem,
+        existing: List<VideoItem>,
+        clickAtMs: Long = System.currentTimeMillis(),
+        resolved: Deferred<ResolvedVideo>? = null
+    ) {
         val generation = ++queueGeneration
         queueJob?.cancel()
         queueBuilding = true
         queueNotice = null
+        queueNoticeSticky = false
         queueFrozenTop = emptyList()
         queueRelatedArrived = false
         queueJob = scope.launch {
@@ -639,7 +651,27 @@ fun STubeApp() {
             } else {
                 emptyList()
             }
+            // Tenggat total dari klik 20 dtk (vonis roxmax):
+            // terburuk lama resolve15+attempt8+jeda+search8
+            // mendekati baseline 44 dtk, bukan perbaikan.
+            val deadlineAtMs = clickAtMs +
+                RelatedLimits.TOTAL_DEADLINE_MS
+            fun remainingMs(): Long =
+                (deadlineAtMs - System.currentTimeMillis())
+                    .coerceAtLeast(0L)
             var relatedPool = emptyList<VideoItem>()
+            // Fallback pencarian pool TERPISAH: relatedRank
+            // tetap -1, hanya kedekatan biasa (anti pintu
+            // belakang bukti related).
+            var searchPool = emptyList<VideoItem>()
+            // Seed 2 video terakhir: CACHE SAJA, tidak fetch
+            // jaringan berebut related video sekarang. Video
+            // yang baru selesai biasanya sudah mengisi cache
+            // saat resolve-nya jalan.
+            val seedCachePool = recentCompleted
+                .filter { it.url != video.url }
+                .take(2)
+                .flatMap { RelatedCache.get(it.url).orEmpty() }
             var relatedArrived = false
             // Gagal related harus EKSPLISIT (job related selesai
             // error/timeout/kosong), bukan disimpulkan dari
@@ -650,10 +682,11 @@ fun STubeApp() {
             var trendingPool = trendingFresh
             fun currentPool(): List<QueueCandidate> =
                 buildCandidatePool(
-                    related = relatedPool,
+                    related = relatedPool + seedCachePool,
                     personal = personalCache,
                     trending = trendingPool,
-                    list = existing
+                    list = existing,
+                    search = searchPool
                 )
             val provisionalPool = currentPool()
             val provisional = withContext(Dispatchers.Default) {
@@ -688,37 +721,143 @@ fun STubeApp() {
             val sourceScope = CoroutineScope(
                 Dispatchers.IO + SupervisorJob()
             )
-            // null = gagal/timeout eksplisit; daftar kosong =
-            // selesai tapi related memang kosong. Keduanya beda
-            // dari "masih memuat" (job belum selesai).
-            suspend fun fetchRelated(url: String): List<VideoItem>? =
-                try {
-                    withTimeoutOrNull(FeedTimeouts.SOURCE_MS) {
-                        ExtractorRepo.related(url)
-                    }
-                } catch (e: CancellationException) {
-                    throw e
-                } catch (e: Exception) {
-                    Log.w("STubeQueue", "related gagal: ${e.message}")
+            // Related cepat v0.9.9: urutan sumber video sekarang
+            // cache -> related dari resolve yang sedang jalan
+            // (StreamInfo sama, TANPA fetch kedua) -> fetch
+            // terpisah attempt 8 dtk retry sekali -> pencarian
+            // benih artis/judul. Fallback pencarian BUKAN bukti
+            // related: gerbang keras provisional tetap berlaku
+            // dan notice jujur + Coba lagi tampil.
+            suspend fun fetchCurrentRelated(): RelatedOutcome {
+                RelatedCache.get(video.url)?.let {
+                    return RelatedOutcome(
+                        it, RelatedSource.CACHE, 0
+                    )
+                }
+                // Pencarian benih SEJAJAR: mulai sesudah 4 dtk
+                // bila resolve belum selesai, bukan menunggu
+                // semua attempt habis. Hasilnya dibuang bila
+                // related asli tiba; dipakai hanya fallback
+                // dan tetap bukan bukti related.
+                val seedQuery = searchSeedQuery(
+                    video.title, video.uploader
+                )
+                val searchDeferred = if (seedQuery == null) {
                     null
+                } else {
+                    sourceScope.async {
+                        delay(
+                            minOf(
+                                RelatedLimits.SEARCH_START_DELAY_MS,
+                                remainingMs()
+                            )
+                        )
+                        if (remainingMs() <= 0L) {
+                            emptyList()
+                        } else {
+                            try {
+                                withTimeoutOrNull(
+                                    minOf(
+                                        RelatedLimits
+                                            .SEARCH_FALLBACK_MS,
+                                        remainingMs()
+                                    )
+                                ) {
+                                    ExtractorRepo.search(seedQuery)
+                                }.orEmpty()
+                                    .filter { it.url != video.url }
+                            } catch (e: CancellationException) {
+                                throw e
+                            } catch (e: Exception) {
+                                Log.w(
+                                    "STubeQueue",
+                                    "fallback pencarian gagal: " +
+                                        e.message
+                                )
+                                emptyList()
+                            }
+                        }
+                    }
                 }
-            val seeds = recentCompleted
-                .filter { it.url != video.url }
-                .take(2)
-            val jobs = mutableListOf<kotlinx.coroutines.Deferred<
-                Pair<String, List<VideoItem>?>>>()
-            jobs += sourceScope.async {
-                "related" to fetchRelated(video.url)
+                if (resolved != null && remainingMs() > 0L) {
+                    val fromResolve = try {
+                        withTimeoutOrNull(
+                            minOf(
+                                RelatedLimits.RESOLVE_WAIT_MS,
+                                remainingMs()
+                            )
+                        ) { resolved.await() }?.relatedItems
+                    } catch (e: CancellationException) {
+                        if (generation != queueGeneration) throw e
+                        null
+                    } catch (e: Exception) {
+                        null
+                    }
+                    if (!fromResolve.isNullOrEmpty()) {
+                        searchDeferred?.cancel()
+                        return RelatedOutcome(
+                            fromResolve, RelatedSource.RESOLVE, 0
+                        )
+                    }
+                }
+                val fetched = fetchRelatedFast(
+                    video.url, deadlineAtMs = deadlineAtMs
+                ) {
+                    ExtractorRepo.related(it)
+                }
+                if (fetched.items.isNotEmpty()) {
+                    searchDeferred?.cancel()
+                    return fetched
+                }
+                val found = if (searchDeferred == null ||
+                    remainingMs() <= 0L
+                ) {
+                    emptyList()
+                } else {
+                    try {
+                        withTimeoutOrNull(remainingMs()) {
+                            searchDeferred.await()
+                        }.orEmpty()
+                    } catch (e: CancellationException) {
+                        throw e
+                    } catch (e: Exception) {
+                        emptyList()
+                    }
+                }
+                return if (found.isEmpty()) {
+                    fetched
+                } else {
+                    RelatedOutcome(
+                        found, RelatedSource.SEARCH,
+                        fetched.attempts
+                    )
+                }
             }
-            for (seed in seeds) {
-                jobs += sourceScope.async {
-                    "seed" to fetchRelated(seed.url)
-                }
+            val jobs = mutableListOf<kotlinx.coroutines.Deferred<
+                Triple<String, List<VideoItem>?, RelatedSource>>>()
+            jobs += sourceScope.async {
+                val outcome = fetchCurrentRelated()
+                Log.i(
+                    "STubeQueue",
+                    "related sumber=" +
+                        outcome.source.name.lowercase() +
+                        " waktuDariKlik=" +
+                        (System.currentTimeMillis() - clickAtMs) +
+                        "ms jumlah=${outcome.items.size} " +
+                        "percobaan=${outcome.attempts}"
+                )
+                Triple(
+                    "related",
+                    outcome.items.ifEmpty { null },
+                    outcome.source
+                )
             }
             if (trendingFresh.isEmpty()) {
                 jobs += sourceScope.async {
                     val fetched = try {
-                        withTimeoutOrNull(FeedTimeouts.SOURCE_MS) {
+                        withTimeoutOrNull(
+                            minOf(10_000L, remainingMs())
+                        ) {
                             ExtractorRepo.trending()
                         } ?: emptyList()
                     } catch (e: Exception) {
@@ -733,7 +872,11 @@ fun STubeApp() {
                     }
                     // Fetch gagal: cache basi tetap lebih baik
                     // daripada kosong (bonus trending kecil saja).
-                    "trending" to fetched.ifEmpty { trendingCache }
+                    Triple(
+                        "trending",
+                        fetched.ifEmpty { trendingCache },
+                        RelatedSource.NETWORK
+                    )
                 }
             }
             var remaining = jobs.size
@@ -774,31 +917,51 @@ fun STubeApp() {
             // Batas total build: provisional yang sudah tampil
             // tidak pernah ditarik; yang belum datang dibuang.
             launch {
-                delay(FeedTimeouts.PERSONAL_TOTAL_MS)
+                delay(remainingMs())
                 if (generation == queueGeneration && queueBuilding) {
+                    // Tenggat 20 dtk dari klik: sumber yang
+                    // belum datang dibatalkan/dibuang, hasil
+                    // sesudah tenggat tidak rerank lagi.
+                    sourceScope.cancel()
                     remaining = 0
                     finishIfDone()
                 }
             }
             for (job in jobs) {
                 launch {
-                    val (kind, items) = try {
+                    val (kind, items, source) = try {
                         job.await()
                     } catch (e: Exception) {
-                        "gagal" to emptyList()
+                        Triple(
+                            "gagal", emptyList<VideoItem>(),
+                            RelatedSource.FAILED
+                        )
                     }
-                    if (generation != queueGeneration) {
+                    if (generation != queueGeneration ||
+                        System.currentTimeMillis() > deadlineAtMs
+                    ) {
                         return@launch
                     }
                     when (kind) {
-                        "related", "seed" -> {
+                        "related" -> {
                             if (items.isNullOrEmpty()) {
-                                // Hanya job related video sekarang
-                                // yang menentukan gagal; seed kosong
-                                // bukan bukti related gagal.
-                                if (kind == "related") {
-                                    relatedFailed = true
-                                }
+                                relatedFailed = true
+                            } else if (source ==
+                                RelatedSource.SEARCH
+                            ) {
+                                // Fallback pencarian masuk pool
+                                // yang sama, tapi BUKAN bukti
+                                // related: gerbang keras tetap,
+                                // notice jujur + Coba lagi.
+                                // Pool pencarian terpisah:
+                                // relatedRank tetap -1.
+                                searchPool = items
+                                relatedFailed = true
+                                queueNoticeSticky = true
+                                queueNotice = "Related gagal " +
+                                    "dimuat — memakai pencarian " +
+                                    "mirip, kandidat asing tetap " +
+                                    "ditahan."
                             } else {
                                 relatedPool = relatedPool + items
                                 relatedArrived = true
@@ -829,7 +992,7 @@ fun STubeApp() {
                     ) {
                         applyQueueResult(video, result)
                         if (queueFrozenTop.isEmpty() &&
-                            relatedPool.isNotEmpty()
+                            relatedArrived
                         ) {
                             queueFrozenTop = result.display
                                 .take(QueueLimits.FROZEN_TOP)
@@ -907,13 +1070,19 @@ fun STubeApp() {
         currentVideo = video
         queue = listOf(video)
         queueDisplayCount = 0
-        // Antrean dibangun di latar belakang; membuka video tidak
-        // menunggu ranking/jaringan sama sekali.
-        startQueueBuild(video, existing)
         opening = true
+        // Resolve jalan SEKALI; related antrean diambil dari
+        // StreamInfo yang sama (v0.9.9), bukan fetch kedua
+        // yang berebut jaringan. Antrean dibangun paralel,
+        // membuka video tidak menunggu ranking.
+        val clickAtMs = System.currentTimeMillis()
+        val resolvedDeferred = scope.async {
+            ExtractorRepo.resolve(video.url)
+        }
+        startQueueBuild(video, existing, clickAtMs, resolvedDeferred)
         scope.launch {
             try {
-                val resolved = ExtractorRepo.resolve(video.url)
+                val resolved = resolvedDeferred.await()
                 openError = null
                 // Catat ke database lokal + ambil posisi resume.
                 // IO singkat; gagal DB = resume 0, video tetap jalan.
@@ -948,7 +1117,11 @@ fun STubeApp() {
                         uploaderAvatar = resolved.uploaderAvatar
                     )
                     currentVideo = resolvedItem
-                    startQueueBuild(resolvedItem, existing)
+                    // Related sudah masuk cache dari resolve di
+                    // atas: rebuild ini tidak fetch ulang.
+                    startQueueBuild(
+                        resolvedItem, existing, clickAtMs
+                    )
                 }
             } catch (e: CancellationException) {
                 pendingImpressionUrl = null
@@ -3438,9 +3611,7 @@ fun ExpandedPlayer(
                                 fontSize = Tokens.TextMeta
                             )
                         }
-                        if (upNext.isEmpty() &&
-                            queueNotice != null
-                        ) {
+                        if (queueNotice != null) {
                             Spacer(Modifier.height(Tokens.SpaceSm))
                             Row(
                                 verticalAlignment =

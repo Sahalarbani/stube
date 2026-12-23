@@ -725,3 +725,36 @@
   berikut menghubungkan player + label aktual. Test
   DashManifestTest belum jalan lokal, branch CI sesudah
   vonis roxmax. Phone-proof BELUM.
+- v0.9.9 RELATED CEPAT LOKAL belum push (arah roxmax
+  2026-12-23 19:02, bukti HP related timeout ~44 dtk):
+  akar dari code resolve() dan related() sama-sama
+  StreamInfo.getInfo URL sama = dua fetch berat berebut
+  jaringan. Sekarang ResolvedVideo.relatedItems dari
+  StreamInfo yang sama, open() resolve SEKALI paralel
+  bangun antrean, related antrean menunggu resolve itu
+  (maks 15 dtk) tanpa fetch kedua. Cache related per
+  video memori (24 video, TTL 30 menit) diisi resolve +
+  fetch related; autoplay/retry tidak fetch ulang.
+  Cadangan fetch terpisah attempt 8 dtk retry SEKALI
+  jeda 800ms (seed related sama), trending antrean
+  10 dtk. Gagal total: fallback pencarian benih
+  artis+inti judul (8 dtk) masuk pool ranker yang sama
+  tapi BUKAN bukti related: gerbang keras provisional
+  Nyambung tetap, notice jujur sticky + Coba lagi.
+  Log STubeQueue related sumber=cache/resolve/network/
+  search/failed waktuDariKlik=..ms jumlah percobaan.
+  Syarat roxmax diterapkan sebelum push: fallback
+  pencarian pool TERPISAH (QueueCandidate.searchRank,
+  relatedRank tetap -1, tanpa bonus skor sumber, hanya
+  kedekatan biasa; test fallbackPencarianBukanBuktiRelated
+  membuktikan podcast asing dari pencarian tetap ditahan
+  gerbang keras). Tenggat total 20 dtk dari klik
+  (TOTAL_DEADLINE_MS): resolve tunggu maks 10 dtk,
+  pencarian benih mulai sejajar sesudah 4 dtk bila
+  resolve belum selesai (bukan menunggu attempt habis),
+  attempt/retry/trending dibatasi sisa tenggat, sumber
+  dibatalkan + hasil sesudah tenggat dibuang. Seed 2
+  video terakhir CACHE SAJA, tidak fetch berebut related
+  sekarang. Pembekuan teratas hanya sesudah related
+  asli tiba, bukan hasil pencarian. Test tenggat retry
+  ditambah. Phone-proof BELUM.

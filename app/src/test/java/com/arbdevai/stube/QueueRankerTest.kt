@@ -812,6 +812,46 @@ class QueueRankerTest {
     }
 
     @Test
+    fun fallbackPencarianBukanBuktiRelated() {
+        // Vonis roxmax v0.9.9: hasil pencarian benih tidak
+        // boleh masuk relatedPool (relatedRank terisi =
+        // bukti kuat gerbang = pintu belakang bocor).
+        val current = item(
+            "500 Miles - Peter, Paul and Mary (Lyrics)",
+            "Peter Paul and Mary"
+        ).copy(durationSec = 180)
+        val podcast = item(
+            "Akhirnya Maxwell Bertemu Dokter Tirta",
+            "Raditya Dika"
+        ).copy(durationSec = 51 * 60 + 21)
+        val close = item(
+            "Peter Paul and Mary - Leaving on a Jet Plane", "PPM"
+        ).copy(durationSec = 210)
+        val pool = buildCandidatePool(
+            search = listOf(podcast, close)
+        )
+        val podcastCandidate = pool.first {
+            it.video.url == podcast.url
+        }
+        assertEquals(-1, podcastCandidate.relatedRank)
+        assertEquals(0, podcastCandidate.searchRank)
+        val result = rankQueue(
+            pool,
+            QueueContext(
+                current, coldProfile(), QueueMode.CONNECTED,
+                provisional = true
+            )
+        )
+        // Asing dari pencarian tetap ditahan gerbang keras;
+        // yang dekat lolos hanya karena kedekatan biasa.
+        assertTrue(
+            result.playbackOrder.none { it.url == podcast.url }
+        )
+        assertTrue(result.heldReserve.any { it.url == podcast.url })
+        assertEquals(listOf(close.url), result.display.map { it.url })
+    }
+
+    @Test
     fun relatedTibaMenggantikanProvisional() {
         val current = item(
             "500 Miles - Peter, Paul and Mary (Lyrics)",

@@ -124,7 +124,14 @@ data class QueueCandidate(
     val relatedRank: Int = -1,
     val personalRank: Int = -1,
     val trendingRank: Int = -1,
-    val listRank: Int = -1
+    val listRank: Int = -1,
+    /**
+     * Fallback pencarian benih (related gagal): BUKAN bukti
+     * related. relatedRank tetap -1, tidak ada bonus skor
+     * sumber; hanya kedekatan judul/channel biasa yang
+     * menentukan, gerbang keras provisional tetap berlaku.
+     */
+    val searchRank: Int = -1
 )
 
 /**
@@ -136,7 +143,8 @@ fun buildCandidatePool(
     related: List<VideoItem> = emptyList(),
     personal: List<VideoItem> = emptyList(),
     trending: List<VideoItem> = emptyList(),
-    list: List<VideoItem> = emptyList()
+    list: List<VideoItem> = emptyList(),
+    search: List<VideoItem> = emptyList()
 ): List<QueueCandidate> {
     val byKey = linkedMapOf<String, QueueCandidate>()
     fun add(videos: List<VideoItem>, assign: (QueueCandidate, Int) -> QueueCandidate) {
@@ -163,6 +171,9 @@ fun buildCandidatePool(
     add(personal) { c, i -> c.copy(personalRank = bestRank(c.personalRank, i)) }
     add(trending) { c, i -> c.copy(trendingRank = bestRank(c.trendingRank, i)) }
     add(list) { c, i -> c.copy(listRank = bestRank(c.listRank, i)) }
+    // Pencarian benih TIDAK mengisi relatedRank: pintu
+    // belakang bukti related ditutup (vonis roxmax v0.9.9).
+    add(search) { c, i -> c.copy(searchRank = bestRank(c.searchRank, i)) }
     return byKey.values.toList()
 }
 
