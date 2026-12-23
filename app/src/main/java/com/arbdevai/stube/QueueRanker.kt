@@ -308,7 +308,7 @@ fun artistKey(video: VideoItem): String {
  * (koreksi HP user 2026-12-23 17:02, screenshot Neck Deep ->
  * DJ funkot + Mariah Carey + live ceramah).
  */
-enum class ContextMarker { DJ, DANGDUT, CERAMAH, SHOLAWAT, GAME, BERITA }
+enum class ContextMarker { DJ, DANGDUT, CERAMAH, SHOLAWAT, GAME, BERITA, TALK }
 
 private val ContextTokenSplit = Regex("[^a-z0-9]+")
 
@@ -357,6 +357,19 @@ fun contextMarkers(title: String): Set<ContextMarker> {
     }
     if (tokens.any { it in setOf("berita", "news") }) {
         markers += ContextMarker.BERITA
+    }
+    // Konten obrolan panjang (podcast/wawancara) bukan musik:
+    // tanpa penanda ini podcast lolos hukuman genre dan bisa
+    // nangkring posisi 1 mode Nyambung lagu (HP user
+    // 2026-12-23 18:14, 500 Miles -> podcast 51 menit).
+    if (tokens.any {
+            it in setOf(
+                "podcast", "ngobrol", "wawancara", "interview",
+                "talkshow", "obrolan"
+            )
+        }
+    ) {
+        markers += ContextMarker.TALK
     }
     return markers
 }
@@ -482,6 +495,28 @@ fun rankQueue(
             ) {
                 score -= weights.genreMismatch * 0.6
             }
+        }
+        // Durasi timpang: video sekarang pendek (lagu) vs
+        // kandidat sangat panjang = beda format konten, hukum
+        // di Nyambung/Campuran walau judulnya netral.
+        val currentDur = context.current.durationSec
+        if (currentDur in 1..600 && video.durationSec > 1200 &&
+            video.durationSec > currentDur * 3
+        ) {
+            score -= when (context.mode) {
+                QueueMode.CONNECTED -> 10.0
+                QueueMode.MIXED -> 5.0
+                QueueMode.FOR_YOU -> 0.0
+            }
+        }
+        // Mode Nyambung: kandidat tanpa bukti related dan tanpa
+        // kedekatan judul/channel tidak boleh posisi atas hanya
+        // karena personal/trending/daftar (provisional sebelum
+        // related tiba adalah jalur bocornya).
+        if (context.mode == QueueMode.CONNECTED &&
+            candidate.relatedRank < 0 && closeness < 0.15
+        ) {
+            score -= weights.personalOnlyGate
         }
         // Sinyal sesi: skip cepat menghukum cluster/channel sesi
         // ini kuat; tonton habis memberi bonus.

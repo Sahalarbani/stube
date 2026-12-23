@@ -3389,8 +3389,45 @@ fun ExpandedPlayer(
                     fontWeight = FontWeight.Bold
                 )
                 Spacer(Modifier.height(Tokens.SpaceSm))
+                Row(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .clip(RoundedCornerShape(Tokens.RadiusThumb))
+                        .background(
+                            if (state.qualityAuto) {
+                                Tokens.Accent.copy(alpha = 0.18f)
+                            } else {
+                                Color.Transparent
+                            }
+                        )
+                        .clickable {
+                            showSettings = false
+                            PlayerController.setAutoQuality(context)
+                        }
+                        .padding(
+                            horizontal = Tokens.SpaceMd,
+                            vertical = Tokens.SpaceMd
+                        ),
+                    verticalAlignment = Alignment.CenterVertically
+                ) {
+                    Text(
+                        "Auto",
+                        color = Tokens.TextPrimary,
+                        fontSize = Tokens.TextBody,
+                        modifier = Modifier.weight(1f)
+                    )
+                    if (state.qualityAuto) {
+                        Text(
+                            "aktif",
+                            color = Tokens.Accent,
+                            fontSize = Tokens.TextMeta,
+                            fontWeight = FontWeight.Bold
+                        )
+                    }
+                }
                 state.qualities.forEach { quality ->
-                    val active = quality.height == state.quality?.height
+                    val active = !state.qualityAuto &&
+                        quality.height == state.quality?.height
                     Row(
                         modifier = Modifier
                             .fillMaxWidth()

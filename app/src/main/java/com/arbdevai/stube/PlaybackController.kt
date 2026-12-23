@@ -47,7 +47,9 @@ data class PlayerUiState(
     // Izin notifikasi ditolak user (Android 13+): pemutaran tetap
     // jalan, tapi panel media/notifikasi mungkin tidak tampil.
     // Ditampilkan jujur di player, bukan disembunyikan.
-    val notificationPermissionDenied: Boolean = false
+    val notificationPermissionDenied: Boolean = false,
+    /** Mode kualitas Auto (tersimpan antar sesi). */
+    val qualityAuto: Boolean = true
 )
 
 /**
@@ -67,6 +69,41 @@ object PlayerController {
         null
     private var expectedDisconnect = false
     private var resolved: ResolvedVideo? = null
+
+    // Preferensi kualitas tersimpan antar sesi: Auto atau
+    // manual tinggi tertentu. Manual dihormati persis; Auto
+    // memilih dari kecepatan resolve nyata, maks 720p (jangan
+    // 1080p di jaringan packet-loss HP user).
+    private var qualityAutoPref = true
+    private var qualityHeightPref = 720
+
+    private fun loadQualityPref(context: Context) {
+        val prefs = context.getSharedPreferences(
+            "stube_player", Context.MODE_PRIVATE
+        )
+        qualityAutoPref = prefs.getBoolean("quality_auto", true)
+        qualityHeightPref = prefs.getInt("quality_height", 720)
+    }
+
+    private fun saveQualityPref(context: Context) {
+        context.getSharedPreferences(
+            "stube_player", Context.MODE_PRIVATE
+        ).edit()
+            .putBoolean("quality_auto", qualityAutoPref)
+            .putInt("quality_height", qualityHeightPref)
+            .apply()
+    }
+
+    private fun qualityCap(extractionMs: Long): Int =
+        if (!qualityAutoPref) {
+            qualityHeightPref
+        } else {
+            when {
+                extractionMs in 1..1_500 -> 720
+                extractionMs > 4_000 -> 360
+                else -> 480
+            }
+        }
 
     /**
      * Niat terakhir user sebagai STATE, bukan slot lambda satu
@@ -487,8 +524,9 @@ object PlayerController {
         sessionId: String = ""
     ) {
         resolved = video
+        loadQualityPref(context)
         val quality = PlaybackPolicy.pickQuality(
-            video.qualities, 720
+            video.qualities, qualityCap(video.extractionMs)
         )
         if (quality == null) {
             // Daftar kualitas kosong: error jujur, bukan crash.
@@ -518,7 +556,8 @@ object PlayerController {
             hasNext = _state.value.hasNext,
             hasPrevious = _state.value.hasPrevious,
             notificationPermissionDenied =
-                _state.value.notificationPermissionDenied
+                _state.value.notificationPermissionDenied,
+            qualityAuto = qualityAutoPref
         )
         desiredPlay = PlayRequest(
             video, quality, startPositionMs, source, sessionId
@@ -631,8 +670,12 @@ object PlayerController {
 
     fun switchQuality(context: Context, quality: QualityOption) {
         val video = resolved ?: return
+        qualityAutoPref = false
+        qualityHeightPref = quality.height
+        saveQualityPref(context)
         _state.value = _state.value.copy(
-            quality = quality, buffering = true
+            quality = quality, buffering = true,
+            qualityAuto = false
         )
         desiredPlay?.let {
             desiredPlay = it.copy(quality = quality)
@@ -653,6 +696,25 @@ object PlayerController {
         )
         connected.prepare()
         connected.playWhenReady = wasPlaying
+    }
+
+    /** Mode Auto: tersimpan, langsung terapkan cap auto. */
+    fun setAutoQuality(context: Context) {
+        qualityAutoPref = true
+        saveQualityPref(context)
+        _state.value = _state.value.copy(qualityAuto = true)
+        val video = resolved ?: return
+        val quality = PlaybackPolicy.pickQuality(
+            video.qualities, qualityCap(video.extractionMs)
+        ) ?: return
+        if (quality.height != _state.value.quality?.height) {
+            // Terapkan tanpa mengubah preferensi jadi manual.
+            val auto = qualityAutoPref
+            switchQuality(context, quality)
+            qualityAutoPref = auto
+            saveQualityPref(context)
+            _state.value = _state.value.copy(qualityAuto = true)
+        }
     }
 
     fun setMode(mode: PlayerMode) {

@@ -655,4 +655,47 @@ class QueueRankerTest {
             contextMarkers("Slank - Terlalu Manis Lirik").isEmpty()
         )
     }
+
+    @Test
+    fun nyambungPodcastTidakPosisiAtasLagu() {
+        // Kasus HP user 2026-12-23 18:14: lagu folk, posisi 1
+        // Berikutnya mode Nyambung podcast 51 menit.
+        val current = item(
+            "500 Miles - Peter, Paul and Mary (Lyrics)",
+            "Peter Paul and Mary"
+        ).copy(durationSec = 180)
+        val podcast = item(
+            "Akhirnya Maxwell Bertemu Dokter Tirta",
+            "Raditya Dika"
+        ).copy(durationSec = 51 * 60 + 21)
+        val related = listOf(
+            item("Peter Paul and Mary - Leaving on a Jet Plane", "PPM"),
+            item("Simon Garfunkel - The Sound of Silence", "SG"),
+            item("Bob Dylan - Blowin in the Wind", "BD"),
+            item("Joan Baez - Diamonds and Rust", "JB")
+        )
+        // Podcast masuk dari personal/trending/daftar, bukan related.
+        val result = rankQueue(
+            buildCandidatePool(
+                related = related,
+                personal = listOf(podcast),
+                trending = listOf(podcast),
+                list = listOf(podcast) + related
+            ),
+            QueueContext(
+                current, coldProfile(), QueueMode.CONNECTED
+            )
+        )
+        assertTrue(
+            "podcast tidak boleh 3 teratas Nyambung: " +
+                result.display.map { it.title },
+            result.display.take(3).none {
+                it.title.contains("Maxwell")
+            }
+        )
+        assertTrue(
+            ContextMarker.TALK in
+                contextMarkers("Podcast Ngobrol Bareng")
+        )
+    }
 }

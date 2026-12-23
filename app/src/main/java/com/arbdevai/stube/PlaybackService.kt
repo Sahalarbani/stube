@@ -167,6 +167,18 @@ class PlaybackService : MediaSessionService() {
 
     private var pendingRecord: PendingRecord? = null
 
+    private fun refreshQualityPref() {
+        val prefs = getSharedPreferences(
+            "stube_player", MODE_PRIVATE
+        )
+        preferredQualityHeight =
+            if (prefs.getBoolean("quality_auto", true)) {
+                720
+            } else {
+                prefs.getInt("quality_height", 720)
+            }
+    }
+
     private fun cancelRetry() {
         retryRunnable?.let { handler.removeCallbacks(it) }
         retryRunnable = null
@@ -525,11 +537,10 @@ class PlaybackService : MediaSessionService() {
                 intendedPositionMs = mediaItem.mediaMetadata.extras
                     ?.getLong(MediaItems.EXTRA_START_POSITION_MS, 0)
                     ?: 0
-                // Kualitas langkah pemulihan (lebih rendah/audio)
-                // tidak boleh menimpa preferensi user.
-                if (height > 0 && !applyingRecovery) {
-                    preferredQualityHeight = height
-                }
+                // Preferensi kualitas milik prefs user (Auto/
+                // manual tersimpan), TIDAK ditimpa item yang
+                // sedang diputar maupun langkah pemulihan.
+                refreshQualityPref()
                 applyingRecovery = false
                 if (queue.current?.url != entry.url &&
                     pendingRecord?.video?.url != entry.url
@@ -748,9 +759,18 @@ class PlaybackService : MediaSessionService() {
                             "gagal=${failedHeight}p " +
                             "preferensi=${preferredQualityHeight}p"
                     )
-                    val fresh = resolved
-                        ?: ExtractorRepo.resolve(entry.url)
-                            .also { resolved = it }
+                    val fresh = resolved ?: run {
+                        val startedAt = System.currentTimeMillis()
+                        ExtractorRepo.resolve(entry.url).also {
+                            resolved = it
+                            Log.i(
+                                "STubeResolver",
+                                "re-resolve " +
+                                    (System.currentTimeMillis() -
+                                        startedAt) + "ms"
+                            )
+                        }
+                    }
                     if (generation != recoveryGeneration ||
                         stopping || queue.current?.url != entry.url
                     ) {
