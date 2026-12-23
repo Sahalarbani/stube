@@ -837,3 +837,73 @@
   kini membersihkan retryPending (dulu hanya status).
   Dua call site shouldFallbackFromDash/shouldRetryError
   yang masih membawa playWhenReady lama diperbaiki.
+
+- v0.11.0 CHANNEL B + PLAYLIST LOKAL belum push (pilihan user
+  banner kecil + halaman playlist lengkap; verdict roxmax
+  scope playlist 2026-12-23). uploaderUrl di VideoItem/
+  ResolvedVideo semua jalur extractor (trending/search/related/
+  personal copy/cache FeedLoad/riwayat DB v3 nullable+avatar/
+  antrean service MediaItems+QueueEntry+PlayerUiState),
+  identitas kanonis ID UC, handle cadangan, nama bukan
+  identitas (ChannelIdentity murni + test). Kartu lama tanpa
+  URL ditekan = resolve video sumber sekali + loading, gagal
+  pesan jujur. Halaman channel native B: banner kecil asli
+  (kosong = glass), avatar tumpang rata tengah, nama/
+  subscriber/deskripsi 2 baris expand, Ikuti lokal putih
+  (tabel followed_channels DB v3, label jujur bukan subscribe,
+  tanpa bobot ranking), tab Video|Playlist, grid 2 kolom,
+  pull-to-refresh, pagination satu request dedup URL/ID,
+  error halaman berikut baris Coba lagi daftar utuh, cache
+  halaman pertama memori TTL 10 menit, ChannelInfo gagal
+  header tetap dari nama/avatar diketahui. API exact
+  NewPipeExtractor v0.27.2 diverifikasi artefak JitPack resmi:
+  ChannelInfo/ChannelTabInfo (tab dari contentFilters, bukan
+  index)/PlaylistInfo/getMoreItems asimetri handler vs url,
+  Page opaque, kosong+errors bukan bukti kosong. Detail
+  playlist: header thumbnail/judul/channel/jumlah/deskripsi,
+  daftar urutan asli bernomor, Putar semua + Acak (shuffle
+  sekali tanpa ulang), antrean MANUAL tidak di-rerank,
+  autoplay lanjut urutan sampai habis lalu berhenti, halaman
+  berikut dimuat latar cap 300 ditambah ekor antrean.
+  Miniplayer di atas channel/playlist, back playlist ->
+  channel -> asal, tap channel player = minimize dulu.
+  Test ChannelIdentityTest belum jalan lokal, branch CI
+  sesudah vonis roxmax. Phone-proof BELUM.
+  Vonis roxmax v0.11.0 BELUM push, cacat 1-4 diperbaiki:
+  tab Playlist tidak macet (LaunchedEffect tab+detail, flag
+  loading playlist terpisah pagination, detail gagal = error
+  sama tab Video), back bertingkat berlapis (ChannelPage tetap
+  ter-compose di bawah PlaylistPage, channel dari playlist di
+  atasnya, key menjaga tab/scroll/pagination), grid/list state
+  di-key URL channel/playlist, pagination berhenti halaman
+  tanpa item baru + errors halaman berikut diperiksa + token
+  generasi anti race pull-to-refresh + CancellationException
+  rethrow, cap manual queue keras 300. DB_VERSION=3 terbukti,
+  uploader_url/avatar ditulis recordPlayStart + dibaca riwayat,
+  uploaderUrl semua jalur toItem extractor + cache FeedLoad.
+  Race flag roxmax (wajib sebelum merge): flag loadingMore/
+  loadingPlaylists (channel + playlist) kini dimiliki generasi
+  request pemasangnya (loadingMoreOwner/loadingPlaylistsOwner);
+  finally request lama tidak mematikan flag generasi baru, dan
+  load() generasi baru melepas flag lama supaya pagination/tab
+  Playlist tidak macet menunggu request basi (hasil basi tetap
+  dibuang token generasi). Branch review/v0.11.0-channel-playlist
+  CI dispatch sebelum merge main.
+  Branch CI run 51347537775 commit 04a55dc HIJAU (unit test +
+  build signed APK). Tambahan sebelum vonis merge roxmax:
+  regex legacy canonicalChannelUrl /c/ + /user/ diperbaiki
+  (raw string double-backslash tidak pernah match) + test;
+  pagination lapisan tertutup dimatikan (active flag
+  ChannelPage/PlaylistPage, state tetap dipertahankan).
+  BATASAN DISENGAJA v0.11.0: tumpukan hanya dua lapisan
+  channel+playlist; channel A -> playlist -> uploader B ->
+  back ke playlist -> back pulang, A tidak dipertahankan
+  (channelTarget tertimpa B). Stack sungguhan ditunda,
+  bukan keluhan tersembunyi. Saran ditunda: ukuran
+  thumbnail/banner/avatar terkecil-cukup, satu sumber
+  daftar (detail.videos vs state), cache detail playlist,
+  ekstrak test append/cap/guard kosong, semantik TalkBack
+  lapisan bawah. Dikerjakan dari saran: verified mati
+  dihapus, canonical persempit + test /watch /results /c/
+  /user/, cache juga key detail.url, Ikuti anti double-tap.
+  Phone-proof BELUM.

@@ -16,6 +16,7 @@ import androidx.compose.animation.core.infiniteRepeatable
 import androidx.compose.animation.core.rememberInfiniteTransition
 import androidx.compose.animation.core.tween
 import androidx.compose.foundation.Image
+import androidx.compose.foundation.interaction.MutableInteractionSource
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
@@ -75,6 +76,7 @@ import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.key
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
@@ -419,6 +421,36 @@ fun STubeApp() {
     var homeListEpoch by remember { mutableStateOf(0) }
     val homeListState = remember(homeListEpoch) { LazyListState() }
     var feedRefreshing by remember { mutableStateOf(false) }
+    // Halaman channel B + playlist (v0.11.0): overlay di atas
+    // tab, miniplayer tetap dirender di atasnya, back bertingkat
+    // playlist -> channel -> asal.
+    var channelTarget by remember {
+        mutableStateOf<ChannelTarget?>(null)
+    }
+    var channelResolvedUrl by remember {
+        mutableStateOf<String?>(null)
+    }
+    var channelResolving by remember { mutableStateOf(false) }
+    var channelError by remember { mutableStateOf<String?>(null) }
+    var playlistItem by remember {
+        mutableStateOf<PlaylistItem?>(null)
+    }
+    // Channel dibuka dari detail playlist = lapisan DI ATAS
+    // playlist; back mengembalikan ke playlist, bukan pulang.
+    var channelAbovePlaylist by remember { mutableStateOf(false) }
+    // Antrean manual playlist: TIDAK di-rerank ranker,
+    // autoplay lanjut urutan sampai habis lalu berhenti.
+    var manualQueueTitle by remember {
+        mutableStateOf<String?>(null)
+    }
+    var manualOrder by remember {
+        mutableStateOf<List<VideoItem>>(emptyList())
+    }
+    var manualPlaylistDetail by remember {
+        mutableStateOf<PlaylistDetail?>(null)
+    }
+    var manualJob by remember { mutableStateOf<Job?>(null) }
+    var manualGeneration by remember { mutableStateOf(0) }
     var historyRefreshing by remember { mutableStateOf(false) }
     val imeBottom = WindowInsets.ime.getBottom(LocalDensity.current)
     val showNavbar = !fullscreen && imeBottom == 0
@@ -669,7 +701,7 @@ fun STubeApp() {
             // yang baru selesai biasanya sudah mengisi cache
             // saat resolve-nya jalan.
             val seedCachePool = recentCompleted
-                .filter { it.url != video.url }
+                .filter { item -> item.url != video.url }
                 .take(2)
                 .flatMap { RelatedCache.get(it.url).orEmpty() }
             var relatedArrived = false
@@ -1056,7 +1088,8 @@ fun STubeApp() {
         video: VideoItem,
         source: PlaySource = PlaySource.MANUAL,
         existing: List<VideoItem> = videos,
-        pushHistory: Boolean = true
+        pushHistory: Boolean = true,
+        manualOrderArg: List<VideoItem>? = null
     ) {
         if (opening) return
         currentSource = source
@@ -1068,8 +1101,23 @@ fun STubeApp() {
             playHistory = (playHistory + previous).takeLast(20)
         }
         currentVideo = video
-        queue = listOf(video)
-        queueDisplayCount = 0
+        if (manualOrderArg != null) {
+            // Antrean playlist manual apa adanya.
+            queue = manualOrderArg
+            queueDisplayCount = (manualOrderArg.size - 1)
+                .coerceAtLeast(0)
+            queueNotice = null
+            queueNoticeSticky = false
+            queueBuilding = false
+        } else {
+            manualQueueTitle = null
+            manualOrder = emptyList()
+            manualPlaylistDetail = null
+            manualGeneration++
+            manualJob?.cancel()
+            queue = listOf(video)
+            queueDisplayCount = 0
+        }
         opening = true
         // Resolve jalan SEKALI; related antrean diambil dari
         // StreamInfo yang sama (v0.9.9), bukan fetch kedua
@@ -1079,7 +1127,11 @@ fun STubeApp() {
         val resolvedDeferred = scope.async {
             ExtractorRepo.resolve(video.url)
         }
-        startQueueBuild(video, existing, clickAtMs, resolvedDeferred)
+        if (manualOrderArg == null) {
+            startQueueBuild(
+                video, existing, clickAtMs, resolvedDeferred
+            )
+        }
         scope.launch {
             try {
                 val resolved = resolvedDeferred.await()
@@ -1101,6 +1153,13 @@ fun STubeApp() {
                 PlayerController.play(
                     context, resolved, resumeMs, source, sessionId
                 )
+                if (manualOrderArg != null) {
+                    PlayerController.syncQueue(
+                        currentUrl = video.url,
+                        upcoming = manualOrderArg.drop(1),
+                        autoplay = autoplay
+                    )
+                }
                 refreshHistory()
                 if (video.title.isBlank()) {
                     // Dari WebView judul belum diketahui saat antrean
@@ -1114,7 +1173,8 @@ fun STubeApp() {
                         viewCount = resolved.viewCount,
                         thumbnail = resolved.thumbnail,
                         isLive = resolved.isLive,
-                        uploaderAvatar = resolved.uploaderAvatar
+                        uploaderAvatar = resolved.uploaderAvatar,
+                        uploaderUrl = resolved.uploaderUrl
                     )
                     currentVideo = resolvedItem
                     // Related sudah masuk cache dari resolve di
@@ -1177,6 +1237,149 @@ fun STubeApp() {
             current, PlaySource.WEB,
             videos.filter { it.url != current.url }
         )
+    }
+
+    /**
+     * Buka halaman channel dari avatar/nama. Kartu lama tanpa
+     * uploaderUrl: resolve video sumber SEKALI dengan loading,
+     * gagal = pesan jujur (tombol mati adalah bug pemicunya).
+     */
+    fun openChannel(
+        target: ChannelTarget,
+        abovePlaylist: Boolean? = null
+    ) {
+        if (channelResolving) return
+        channelError = null
+        val previousAbove = channelAbovePlaylist
+        // Default: di atas playlist bila playlist sedang terbuka
+        // (mis. tap channel player), selain itu lapisan biasa.
+        channelAbovePlaylist = abovePlaylist ?: (playlistItem != null)
+        if (playerState.mode == PlayerMode.EXPANDED) {
+            PlayerController.setMode(PlayerMode.MINI)
+        }
+        val known = canonicalChannelUrl(target.url)
+        if (known != null) {
+            channelTarget = target
+            channelResolvedUrl = known
+            return
+        }
+        val source = target.sourceVideoUrl
+        if (source.isNullOrBlank()) {
+            channelAbovePlaylist = previousAbove
+            channelError = "Alamat channel tidak diketahui."
+            return
+        }
+        channelResolving = true
+        scope.launch {
+            try {
+                val resolved = ExtractorRepo.resolve(source)
+                val url = canonicalChannelUrl(resolved.uploaderUrl)
+                if (url == null) {
+                    channelAbovePlaylist = previousAbove
+                    channelError =
+                        "Alamat channel tidak ditemukan dari video ini."
+                } else {
+                    channelTarget = target.copy(
+                        name = target.name.ifBlank { resolved.uploader },
+                        avatar = target.avatar
+                            ?: resolved.uploaderAvatar,
+                        url = url
+                    )
+                    channelResolvedUrl = url
+                }
+            } catch (e: CancellationException) {
+                throw e
+            } catch (e: Exception) {
+                channelAbovePlaylist = previousAbove
+                channelError = "Channel gagal dibuka: " +
+                    (e.message ?: "sebab tidak diketahui")
+            } finally {
+                channelResolving = false
+            }
+        }
+    }
+
+    fun openChannelOf(video: VideoItem) {
+        openChannel(
+            ChannelTarget(
+                name = video.uploader,
+                avatar = video.uploaderAvatar,
+                url = video.uploaderUrl,
+                sourceVideoUrl = video.url
+            )
+        )
+    }
+
+    /**
+     * Putar playlist sebagai antrean manual urutan [order]
+     * mulai [index]. Halaman berikut dimuat di latar sampai
+     * batas wajar (300) dan ditambahkan ke ekor antrean,
+     * tanpa menunda video pertama.
+     */
+    fun playPlaylist(
+        detail: PlaylistDetail,
+        order: List<VideoItem>,
+        index: Int
+    ) {
+        if (order.isEmpty() || index !in order.indices) return
+        if (opening) return
+        manualQueueTitle = detail.title
+        manualOrder = order
+        manualPlaylistDetail = detail
+        val generation = ++manualGeneration
+        manualJob?.cancel()
+        open(
+            order[index], PlaySource.MANUAL,
+            order.drop(index + 1),
+            manualOrderArg = order.drop(index)
+        )
+        if (detail.nextPage != null) {
+            manualJob = scope.launch {
+                var current = detail
+                try {
+                    while (current.nextPage != null &&
+                        manualOrder.size < 300 &&
+                        generation == manualGeneration
+                    ) {
+                        val (items, next) =
+                            ChannelRepo.morePlaylistVideos(current)
+                        if (generation != manualGeneration) break
+                        current = current.copy(nextPage = next)
+                        manualPlaylistDetail = current
+                        val fresh = items.filter { item ->
+                            manualOrder.none { it.url == item.url }
+                        }.take(
+                            (300 - manualOrder.size).coerceAtLeast(0)
+                        )
+                        if (fresh.isEmpty()) break
+                        if (fresh.isNotEmpty()) {
+                            manualOrder = manualOrder + fresh
+                            val playing = currentVideo
+                            val pos = manualOrder.indexOfFirst {
+                                it.url == playing?.url
+                            }
+                            if (playing != null && pos >= 0) {
+                                queue = manualOrder.drop(pos)
+                                queueDisplayCount =
+                                    (queue.size - 1).coerceAtLeast(0)
+                                PlayerController.syncQueue(
+                                    currentUrl = playing.url,
+                                    upcoming = queue.drop(1),
+                                    autoplay = autoplay
+                                )
+                            }
+                        }
+                    }
+                } catch (e: CancellationException) {
+                    throw e
+                } catch (e: Exception) {
+                    Log.w(
+                        "STubeChannel",
+                        "muat lanjutan playlist gagal: ${e.message}"
+                    )
+                }
+            }
+        }
     }
 
     fun submitSearch(raw: String = query) {
@@ -1389,7 +1592,9 @@ fun STubeApp() {
             durationSec = playerState.durationMs / 1000,
             viewCount = playerState.viewCount,
             thumbnail = playerState.thumbnail,
-            isLive = playerState.isLive
+            isLive = playerState.isLive,
+            uploaderAvatar = playerState.uploaderAvatar,
+            uploaderUrl = playerState.uploaderUrl
         )
         var sessionSec = 0L
         var persistedSec = 0L
@@ -1535,7 +1740,8 @@ fun STubeApp() {
                 viewCount = playerState.viewCount,
                 thumbnail = playerState.thumbnail,
                 isLive = playerState.isLive,
-                uploaderAvatar = playerState.uploaderAvatar
+                uploaderAvatar = playerState.uploaderAvatar,
+                uploaderUrl = playerState.uploaderUrl
             )
         }
         val remaining = if (index >= 0) {
@@ -1556,6 +1762,31 @@ fun STubeApp() {
         playStartedAt = System.currentTimeMillis()
         currentVideo = adopted
         queue = listOf(adopted) + remaining
+        val manualPos = manualOrder.indexOfFirst { item ->
+            item.url == url
+        }
+        if (manualQueueTitle != null && manualPos >= 0) {
+            // Transisi antrean playlist manual (termasuk prev
+            // ke item sebelumnya): urutan apa adanya dari
+            // manualOrder penuh, ranker tidak ikut campur,
+            // habis = berhenti.
+            queue = manualOrder.drop(manualPos)
+            queueDisplayCount = queue.size - 1
+            queueNotice = null
+            PlayerController.syncQueue(
+                currentUrl = adopted.url,
+                upcoming = queue.drop(1),
+                autoplay = autoplay
+            )
+            return@LaunchedEffect
+        }
+        if (manualQueueTitle != null) {
+            manualQueueTitle = null
+            manualOrder = emptyList()
+            manualPlaylistDetail = null
+            manualGeneration++
+            manualJob?.cancel()
+        }
         queueDisplayCount =
             (queueDisplayCount - index.coerceAtLeast(0))
                 .coerceAtLeast(0)
@@ -1569,6 +1800,34 @@ fun STubeApp() {
             playerState.mode != PlayerMode.EXPANDED
     ) {
         searchOpen = false
+    }
+
+    // Back bertingkat mengikuti lapisan teratas: channel di
+    // atas playlist ditutup dulu, lalu playlist, lalu channel.
+    BackHandler(
+        enabled = channelAbovePlaylist &&
+            channelTarget != null &&
+            playerState.mode != PlayerMode.EXPANDED
+    ) {
+        channelTarget = null
+        channelResolvedUrl = null
+        channelAbovePlaylist = false
+    }
+    BackHandler(
+        enabled = !channelAbovePlaylist &&
+            playlistItem != null &&
+            playerState.mode != PlayerMode.EXPANDED
+    ) {
+        playlistItem = null
+    }
+    BackHandler(
+        enabled = playlistItem == null &&
+            channelTarget != null &&
+            playerState.mode != PlayerMode.EXPANDED
+    ) {
+        channelTarget = null
+        channelResolvedUrl = null
+        channelAbovePlaylist = false
     }
 
     BackHandler(enabled = playerState.mode == PlayerMode.EXPANDED) {
@@ -1791,6 +2050,9 @@ fun STubeApp() {
                             VideoCard(
                                 video = video,
                                 onClick = { openFromList(video) },
+                                onChannelClick = {
+                                    openChannelOf(video)
+                                },
                                 onNotInterested = {
                                     videos = videos.filter { item ->
                                         item.url != video.url
@@ -1866,6 +2128,16 @@ fun STubeApp() {
                                 LocalDb.clearHistory()
                                 refreshHistory()
                             }
+                        },
+                        onChannelClick = { record ->
+                            openChannel(
+                                ChannelTarget(
+                                    name = record.uploader,
+                                    avatar = record.uploaderAvatar,
+                                    url = record.uploaderUrl,
+                                    sourceVideoUrl = record.url
+                                )
+                            )
                         }
                     )
                     }
@@ -1958,6 +2230,151 @@ fun STubeApp() {
             }
         }
 
+        // Halaman channel/playlist di atas tab; ExpandedPlayer
+        // dan MiniPlayer dirender sesudahnya = selalu di atas.
+        // ChannelPage tetap ter-compose di bawah PlaylistPage
+        // (tab/scroll/pagination tidak dibuang); channel dari
+        // playlist jadi lapisan di atasnya. key menjaga state
+        // saat urutan lapisan bertukar.
+        val channelLayer: @Composable () -> Unit = {
+            val activeChannel = channelTarget
+            val activeChannelUrl = channelResolvedUrl
+            if (activeChannel != null && activeChannelUrl != null) {
+                key(activeChannelUrl) {
+                    Box(
+                        modifier = Modifier
+                            .fillMaxSize()
+                            .statusBarsPadding()
+                            .clickable(
+                                interactionSource = remember {
+                                    MutableInteractionSource()
+                                },
+                                indication = null
+                            ) {}
+                    ) {
+                        ChannelPage(
+                            target = activeChannel,
+                            resolvedUrl = activeChannelUrl,
+                            active = playlistItem == null ||
+                                channelAbovePlaylist,
+                            onBack = {
+                                channelTarget = null
+                                channelResolvedUrl = null
+                                channelAbovePlaylist = false
+                            },
+                            onOpenVideo = { video, rest ->
+                                open(video, PlaySource.MANUAL, rest)
+                            },
+                            onOpenPlaylist = {
+                                channelAbovePlaylist = false
+                                playlistItem = it
+                            }
+                        )
+                    }
+                }
+            }
+        }
+        val playlistLayer: @Composable () -> Unit = {
+            val activePlaylist = playlistItem
+            if (activePlaylist != null) {
+                key(activePlaylist.url) {
+                    Box(
+                        modifier = Modifier
+                            .fillMaxSize()
+                            .statusBarsPadding()
+                            .clickable(
+                                interactionSource = remember {
+                                    MutableInteractionSource()
+                                },
+                                indication = null
+                            ) {}
+                    ) {
+                        PlaylistPage(
+                            item = activePlaylist,
+                            active = channelTarget == null ||
+                                !channelAbovePlaylist,
+                            onBack = { playlistItem = null },
+                            onPlay = { detail, order, index ->
+                                playPlaylist(detail, order, index)
+                            },
+                            onChannelClick = { target ->
+                                openChannel(
+                                    target,
+                                    abovePlaylist = true
+                                )
+                            }
+                        )
+                    }
+                }
+            }
+        }
+        if (channelAbovePlaylist) {
+            playlistLayer()
+            channelLayer()
+        } else {
+            channelLayer()
+            playlistLayer()
+        }
+        if (channelResolving) {
+            Row(
+                modifier = Modifier
+                    .align(Alignment.Center)
+                    .clip(RoundedCornerShape(Tokens.RadiusPill))
+                    .background(Tokens.GlassFillStrong)
+                    .border(
+                        Tokens.BorderWidth,
+                        Tokens.GlassBorder,
+                        RoundedCornerShape(Tokens.RadiusPill)
+                    )
+                    .padding(
+                        horizontal = Tokens.SpaceLg,
+                        vertical = Tokens.SpaceMd
+                    ),
+                verticalAlignment = Alignment.CenterVertically
+            ) {
+                CircularProgressIndicator(
+                    modifier = Modifier.size(Tokens.IconSizeSmall),
+                    color = Tokens.Accent,
+                    strokeWidth = Tokens.SpaceXs
+                )
+                Spacer(Modifier.width(Tokens.SpaceSm))
+                Text(
+                    "Membuka channel…",
+                    color = Tokens.TextPrimary,
+                    fontSize = Tokens.TextBody
+                )
+            }
+        }
+        if (channelError != null) {
+            Row(
+                modifier = Modifier
+                    .align(Alignment.BottomCenter)
+                    .padding(
+                        horizontal = Tokens.SpaceLg,
+                        vertical = Tokens.BottomClearance
+                    )
+                    .clip(RoundedCornerShape(Tokens.RadiusThumb))
+                    .background(Tokens.GlassFillStrong)
+                    .border(
+                        Tokens.BorderWidth,
+                        Tokens.Error,
+                        RoundedCornerShape(Tokens.RadiusThumb)
+                    )
+                    .padding(Tokens.SpaceMd),
+                verticalAlignment = Alignment.CenterVertically
+            ) {
+                Text(
+                    channelError ?: "",
+                    color = Tokens.Error,
+                    fontSize = Tokens.TextMeta,
+                    modifier = Modifier.weight(1f)
+                )
+                TextButton(onClick = { channelError = null }) {
+                    Text("Tutup", color = Tokens.Accent)
+                }
+            }
+        }
+
         if (playerState.mode == PlayerMode.EXPANDED) {
             ExpandedPlayer(
                 state = playerState,
@@ -1980,11 +2397,40 @@ fun STubeApp() {
                 // dari antrean service, tidak dipakai di sini.
                 hasNext = playerState.hasNext,
                 hasPrevious = playerState.hasPrevious,
-                onOpenNext = { video ->
-                    open(
-                        video, PlaySource.MANUAL,
-                        queue.drop(1).filter { it.url != video.url }
+                manualQueueTitle = manualQueueTitle,
+                onChannelClick = {
+                    openChannel(
+                        ChannelTarget(
+                            name = playerState.uploader,
+                            avatar = playerState.uploaderAvatar,
+                            url = playerState.uploaderUrl
+                                ?: currentVideo?.uploaderUrl,
+                            sourceVideoUrl = playerState.url
+                        )
                     )
+                },
+                onOpenNextChannel = { video ->
+                    openChannelOf(video)
+                },
+                onOpenNext = { video ->
+                    val detail = manualPlaylistDetail
+                    val pos = queue.indexOfFirst { item ->
+                        item.url == video.url
+                    }
+                    val manualPos = manualOrder.indexOfFirst {
+                        item -> item.url == video.url
+                    }
+                    if (manualQueueTitle != null &&
+                        detail != null && manualPos >= 0
+                    ) {
+                        playPlaylist(detail, manualOrder, manualPos)
+                    } else {
+                        open(
+                            video, PlaySource.MANUAL,
+                            queue.drop(1)
+                                .filter { it.url != video.url }
+                        )
+                    }
                 },
                 onNext = { playNext() },
                 onPrevious = { playPrevious() },
@@ -2535,7 +2981,9 @@ private fun WatchRecord.toVideoItem(): VideoItem = VideoItem(
     uploader = uploader,
     durationSec = durationSec,
     viewCount = 0,
-    thumbnail = thumbnail
+    thumbnail = thumbnail,
+    uploaderAvatar = uploaderAvatar,
+    uploaderUrl = uploaderUrl
 )
 
 /**
@@ -2550,7 +2998,8 @@ fun HistoryPage(
     records: List<WatchRecord>,
     onOpen: (WatchRecord) -> Unit,
     onDelete: (WatchRecord) -> Unit,
-    onClearAll: () -> Unit
+    onClearAll: () -> Unit,
+    onChannelClick: (WatchRecord) -> Unit = {}
 ) {
     if (records.isEmpty()) {
         // LazyColumn agar pull-to-refresh Riwayat bekerja
@@ -2656,6 +3105,18 @@ fun HistoryPage(
                     ),
                     verticalAlignment = Alignment.Top
                 ) {
+                    Box(
+                        modifier = Modifier.clickable {
+                            onChannelClick(record)
+                        }
+                    ) {
+                        ChannelAvatar(
+                            record.uploader,
+                            record.uploaderAvatar,
+                            Tokens.AvatarSize
+                        )
+                    }
+                    Spacer(Modifier.width(Tokens.SpaceMd))
                     Column(modifier = Modifier.weight(1f)) {
                         Text(
                             record.title,
@@ -2671,7 +3132,10 @@ fun HistoryPage(
                             color = Tokens.TextSecondary,
                             fontSize = Tokens.TextMeta,
                             maxLines = 1,
-                            overflow = TextOverflow.Ellipsis
+                            overflow = TextOverflow.Ellipsis,
+                            modifier = Modifier.clickable {
+                                onChannelClick(record)
+                            }
                         )
                     }
                     IconButton(onClick = { onDelete(record) }) {
@@ -2693,7 +3157,8 @@ fun HistoryPage(
 fun VideoCard(
     video: VideoItem,
     onClick: () -> Unit,
-    onNotInterested: (() -> Unit)? = null
+    onNotInterested: (() -> Unit)? = null,
+    onChannelClick: (() -> Unit)? = null
 ) {
     GlassCard(
         modifier = Modifier
@@ -2730,7 +3195,19 @@ fun VideoCard(
                 bottom = Tokens.SpaceXs
             )
         ) {
-            ChannelAvatar(video.uploader, video.uploaderAvatar, Tokens.AvatarSize)
+            Box(
+                modifier = if (onChannelClick != null) {
+                    Modifier.clickable { onChannelClick() }
+                } else {
+                    Modifier
+                }
+            ) {
+                ChannelAvatar(
+                    video.uploader,
+                    video.uploaderAvatar,
+                    Tokens.AvatarSize
+                )
+            }
             Spacer(Modifier.width(Tokens.SpaceMd))
             Column(modifier = Modifier.weight(1f)) {
                 Text(
@@ -2754,7 +3231,12 @@ fun VideoCard(
                     color = Tokens.TextSecondary,
                     fontSize = Tokens.TextMeta,
                     maxLines = 1,
-                    overflow = TextOverflow.Ellipsis
+                    overflow = TextOverflow.Ellipsis,
+                    modifier = if (onChannelClick != null) {
+                        Modifier.clickable { onChannelClick() }
+                    } else {
+                        Modifier
+                    }
                 )
                 if (video.reason != null) {
                     Spacer(Modifier.height(Tokens.SpaceXs))
@@ -3008,6 +3490,9 @@ fun ExpandedPlayer(
     autoplay: Boolean,
     hasNext: Boolean,
     hasPrevious: Boolean,
+    manualQueueTitle: String? = null,
+    onChannelClick: () -> Unit = {},
+    onOpenNextChannel: (VideoItem) -> Unit = {},
     onOpenNext: (VideoItem) -> Unit,
     onNext: () -> Unit,
     onPrevious: () -> Unit,
@@ -3482,7 +3967,13 @@ fun ExpandedPlayer(
                             overflow = TextOverflow.Ellipsis
                         )
                         Spacer(Modifier.height(Tokens.SpaceSm))
-                        Row(verticalAlignment = Alignment.CenterVertically) {
+                        Row(
+                            verticalAlignment =
+                                Alignment.CenterVertically,
+                            modifier = Modifier.clickable {
+                                onChannelClick()
+                            }
+                        ) {
                             ChannelAvatar(
                                 state.uploader,
                                 state.uploaderAvatar,
@@ -3610,12 +4101,15 @@ fun ExpandedPlayer(
                                 Alignment.CenterVertically
                         ) {
                             Text(
-                                "Berikutnya",
+                                manualQueueTitle ?: "Berikutnya",
                                 color = Tokens.TextPrimary,
                                 fontSize = Tokens.TextBody,
                                 fontWeight = FontWeight.Bold,
+                                maxLines = 1,
+                                overflow = TextOverflow.Ellipsis,
                                 modifier = Modifier.weight(1f)
                             )
+                            if (manualQueueTitle == null) {
                             QueueMode.entries.forEach { mode ->
                                 CategoryChip(
                                     label = mode.label,
@@ -3624,6 +4118,7 @@ fun ExpandedPlayer(
                                 Spacer(
                                     Modifier.width(Tokens.SpaceSm)
                                 )
+                            }
                             }
                         }
                         if (upNext.isEmpty() && queueBuilding) {
@@ -3723,7 +4218,10 @@ fun ExpandedPlayer(
                                         color = Tokens.TextSecondary,
                                         fontSize = Tokens.TextCaption,
                                         maxLines = 1,
-                                        overflow = TextOverflow.Ellipsis
+                                        overflow = TextOverflow.Ellipsis,
+                                        modifier = Modifier.clickable {
+                                            onOpenNextChannel(video)
+                                        }
                                     )
                                 }
                             }

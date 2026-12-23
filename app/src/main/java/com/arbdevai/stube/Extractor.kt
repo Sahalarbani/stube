@@ -27,6 +27,9 @@ data class VideoItem(
     val thumbnail: String?,
     val isLive: Boolean = false,
     val uploaderAvatar: String? = null,
+    // Alamat channel kanonis untuk halaman channel; null di
+    // kartu lama/cache lama (ditekan = resolve video sekali).
+    val uploaderUrl: String? = null,
     // Alasan jujur kenapa video ini muncul di Beranda personal
     // ("Sering kamu tonton: X"); null di daftar biasa/trending.
     val reason: String? = null
@@ -50,6 +53,7 @@ data class ResolvedVideo(
     val viewCount: Long = 0,
     val isLive: Boolean = false,
     val uploaderAvatar: String? = null,
+    val uploaderUrl: String? = null,
     // Tangga resolver anti-403: progressive murni (video+audio
     // menyatu, audioUrl null) dan audio terbaik, dipisah dari
     // qualities gabungan agar langkah pemulihan bisa memilih
@@ -121,7 +125,7 @@ object ExtractorRepo {
     @Volatile
     private var initialized = false
 
-    private fun ensureInit() {
+    internal fun ensureInit() {
         if (!initialized) {
             synchronized(this) {
                 if (!initialized) {
@@ -144,7 +148,8 @@ object ExtractorRepo {
         viewCount = viewCount,
         thumbnail = thumbnails.maxByOrNull { it.width }?.url,
         isLive = streamType == StreamType.LIVE_STREAM,
-        uploaderAvatar = uploaderAvatars.maxByOrNull { it.width }?.url
+        uploaderAvatar = uploaderAvatars.maxByOrNull { it.width }?.url,
+        uploaderUrl = canonicalChannelUrl(uploaderUrl)
     )
 
     suspend fun trending(): List<VideoItem> = withContext(Dispatchers.IO) {
@@ -267,6 +272,7 @@ object ExtractorRepo {
             viewCount = info.viewCount,
             isLive = info.streamType == StreamType.LIVE_STREAM,
             uploaderAvatar = info.uploaderAvatars.maxByOrNull { it.width }?.url,
+            uploaderUrl = canonicalChannelUrl(info.uploaderUrl),
             progressiveQualities = progressiveByHeight.values
                 .sortedByDescending { it.height },
             bestAudioUrl = bestAudio?.content,
