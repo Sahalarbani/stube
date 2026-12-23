@@ -1,0 +1,183 @@
+package com.arbdevai.stube
+
+import android.util.Log
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.withContext
+import okhttp3.MediaType.Companion.toMediaType
+import okhttp3.OkHttpClient
+import okhttp3.RequestBody.Companion.toRequestBody
+import org.schabi.newpipe.extractor.NewPipe
+import org.schabi.newpipe.extractor.ServiceList
+import org.schabi.newpipe.extractor.downloader.Downloader
+import org.schabi.newpipe.extractor.downloader.Request
+import org.schabi.newpipe.extractor.downloader.Response
+import org.schabi.newpipe.extractor.localization.ContentCountry
+import org.schabi.newpipe.extractor.localization.Localization
+import org.schabi.newpipe.extractor.stream.StreamInfo
+import org.schabi.newpipe.extractor.stream.StreamInfoItem
+import java.util.concurrent.TimeUnit
+
+data class VideoItem(
+    val url: String,
+    val title: String,
+    val uploader: String,
+    val durationSec: Long,
+    val viewCount: Long,
+    val thumbnail: String?
+)
+
+data class QualityOption(
+    val height: Int,
+    val videoUrl: String,
+    val audioUrl: String?,
+    val label: String
+)
+
+data class ResolvedVideo(
+    val title: String,
+    val uploader: String,
+    val durationSec: Long,
+    val thumbnail: String?,
+    val qualities: List<QualityOption>,
+    val extractionMs: Long
+)
+
+private class OkHttpDownloader : Downloader() {
+    private val client = OkHttpClient.Builder()
+        .connectTimeout(15, TimeUnit.SECONDS)
+        .readTimeout(30, TimeUnit.SECONDS)
+        .build()
+
+    override fun execute(request: Request): Response {
+        val builder = okhttp3.Request.Builder().url(request.url())
+        request.headers().forEach { (name, values) ->
+            values.forEach { builder.addHeader(name, it) }
+        }
+        if (builder.build().header("User-Agent") == null) {
+            builder.header(
+                "User-Agent",
+                "Mozilla/5.0 (Linux; Android 14) AppleWebKit/537.36 " +
+                    "(KHTML, like Gecko) Chrome/131.0 Mobile Safari/537.36"
+            )
+        }
+        val body = request.dataToSend()
+        when (request.httpMethod().uppercase()) {
+            "POST" -> builder.post(
+                (body ?: ByteArray(0)).toRequestBody("application/json".toMediaType())
+            )
+            "HEAD" -> builder.head()
+            else -> builder.get()
+        }
+        client.newCall(builder.build()).execute().use { resp ->
+            val headers = resp.headers.toMultimap()
+            return Response(
+                resp.code,
+                resp.message,
+                headers,
+                resp.body?.string() ?: "",
+                resp.request.url.toString()
+            )
+        }
+    }
+}
+
+object ExtractorRepo {
+    @Volatile
+    private var initialized = false
+
+    private fun ensureInit() {
+        if (!initialized) {
+            synchronized(this) {
+                if (!initialized) {
+                    NewPipe.init(
+                        OkHttpDownloader(),
+                        Localization("id", "ID"),
+                        ContentCountry("ID")
+                    )
+                    initialized = true
+                }
+            }
+        }
+    }
+
+    private fun StreamInfoItem.toItem(): VideoItem = VideoItem(
+        url = url,
+        title = name,
+        uploader = uploaderName ?: "",
+        durationSec = duration,
+        viewCount = viewCount,
+        thumbnail = thumbnails.maxByOrNull { it.width }?.url
+    )
+
+    suspend fun trending(): List<VideoItem> = withContext(Dispatchers.IO) {
+        ensureInit()
+        val extractor = ServiceList.YouTube.kioskList.defaultKioskExtractor
+        extractor.fetchPage()
+        extractor.initialPage.items
+            .filterIsInstance<StreamInfoItem>()
+            .map { it.toItem() }
+    }
+
+    suspend fun search(query: String): List<VideoItem> = withContext(Dispatchers.IO) {
+        ensureInit()
+        val extractor = ServiceList.YouTube.getSearchExtractor(query)
+        extractor.fetchPage()
+        extractor.initialPage.items
+            .filterIsInstance<StreamInfoItem>()
+            .map { it.toItem() }
+    }
+
+    suspend fun resolve(url: String): ResolvedVideo = withContext(Dispatchers.IO) {
+        ensureInit()
+        val start = System.currentTimeMillis()
+        val info = StreamInfo.getInfo(ServiceList.YouTube, url)
+        val elapsed = System.currentTimeMillis() - start
+        Log.i("STubeExtract", "ekstraksi ${elapsed}ms untuk $url")
+
+        val bestAudio = info.audioStreams
+            .filter { it.isUrl }
+            .maxByOrNull { it.averageBitrate }
+
+        val byHeight = linkedMapOf<Int, QualityOption>()
+        // Video-only (hingga 1080p+) digabung audio terbaik saat diputar.
+        info.videoOnlyStreams
+            .filter { it.isUrl && it.height > 0 }
+            .sortedByDescending { it.bitrate }
+            .forEach { stream ->
+                if (!byHeight.containsKey(stream.height)) {
+                    byHeight[stream.height] = QualityOption(
+                        height = stream.height,
+                        videoUrl = stream.content,
+                        audioUrl = bestAudio?.content,
+                        label = "${stream.height}p"
+                    )
+                }
+            }
+        // Progressive (video+audio menyatu) sebagai cadangan.
+        info.videoStreams
+            .filter { it.isUrl && it.height > 0 }
+            .sortedByDescending { it.bitrate }
+            .forEach { stream ->
+                if (!byHeight.containsKey(stream.height)) {
+                    byHeight[stream.height] = QualityOption(
+                        height = stream.height,
+                        videoUrl = stream.content,
+                        audioUrl = null,
+                        label = "${stream.height}p"
+                    )
+                }
+            }
+
+        val qualities = byHeight.values.sortedByDescending { it.height }
+        check(qualities.isNotEmpty()) { "Tidak ada stream yang bisa diputar" }
+
+        ResolvedVideo(
+            title = info.name,
+            uploader = info.uploaderName ?: "",
+            durationSec = info.duration,
+            thumbnail = info.thumbnails.maxByOrNull { it.width }?.url,
+            qualities = qualities,
+            extractionMs = elapsed
+        )
+    }
+}

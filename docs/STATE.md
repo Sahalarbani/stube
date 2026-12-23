@@ -1,0 +1,7 @@
+# STATE STube
+
+- Bagian 1: fondasi + extractor + beranda/pencarian + player expanded.
+- Bagian 2: miniplayer + background service + updater + rilis v0.1.0.
+- Pelajaran SVIP: audit pola/API sebelum push, nama asset dinamis dari
+  tag, kegagalan update dicatat ke logcat (STubeUpdate), delay ekstraksi
+  dicatat (STubeExtract) dan ditampilkan di player.
