@@ -367,6 +367,11 @@
   terlarang, ExoPlayer.Builder hanya Playback.kt,
   MediaController.Builder wajib ada. DB/ranker/Firebase
   ditunda/login WebView/updater STube- tidak disentuh.
+  CI 51306940599 merah: DefaultMediaNotificationProvider.
+  Builder tidak punya setChannelNameResourceId/
+  setSmallIconResourceId; yang benar setChannelName(resId) +
+  provider.setSmallIcon(resId) sesudah build. Pola: nama
+  method Builder Media3 jangan ditebak dari pola *ResourceId.
   BELUM bukti HP: butuh dumpsys media_session ada sesi STube
   aktif saat memutar, panel status bar pause/play/next jalan,
   headset/media button, background + screen-off tidak macet,

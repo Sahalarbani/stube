@@ -713,15 +713,17 @@ class PlaybackService : MediaSessionService() {
         // foreground dikelola MediaSessionService sejak awal,
         // bukan menunggu controller tertentu.
         addSession(built)
-        setMediaNotificationProvider(
+        // Nama method Builder Media3 1.11: setChannelName(resId),
+        // ikon kecil lewat provider.setSmallIcon sesudah build
+        // (CI 51306940599 merah: setChannelNameResourceId dan
+        // setSmallIconResourceId tidak ada).
+        val notificationProvider =
             DefaultMediaNotificationProvider.Builder(this)
                 .setChannelId("stube_playback")
-                .setChannelNameResourceId(
-                    R.string.playback_channel_name
-                )
-                .setSmallIconResourceId(R.drawable.ic_headphones)
+                .setChannelName(R.string.playback_channel_name)
                 .build()
-        )
+        notificationProvider.setSmallIcon(R.drawable.ic_headphones)
+        setMediaNotificationProvider(notificationProvider)
         Log.i("STubePlayback", "service dibuat, sesi terdaftar")
     }
 
