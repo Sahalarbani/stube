@@ -109,6 +109,16 @@ fun ChannelPage(
     var loadingPlaylists by remember(resolvedUrl) {
         mutableStateOf(false)
     }
+    // Pemilik flag = generasi request yang memasangnya. Request
+    // lama yang selesai sesudah pull-to-refresh tidak boleh
+    // mematikan flag request generasi baru (race flag roxmax),
+    // dan flag generasi lama tidak boleh memblokir generasi baru.
+    var loadingMoreOwner by remember(resolvedUrl) {
+        mutableIntStateOf(-1)
+    }
+    var loadingPlaylistsOwner by remember(resolvedUrl) {
+        mutableIntStateOf(-1)
+    }
     var moreError by remember(resolvedUrl) {
         mutableStateOf<String?>(null)
     }
@@ -124,6 +134,14 @@ fun ChannelPage(
 
     fun load(force: Boolean) {
         val gen = ++generation
+        // Generasi baru: flag pagination/playlist generasi lama
+        // dilepas di sini; hasil lamanya tetap dibuang token
+        // generasi, finally lamanya tidak menyentuh flag baru
+        // karena pemiliknya sudah berganti.
+        loadingMore = false
+        loadingMoreOwner = -1
+        loadingPlaylists = false
+        loadingPlaylistsOwner = -1
         scope.launch {
             if (force) refreshing = true else loading = true
             try {
@@ -158,9 +176,13 @@ fun ChannelPage(
 
     fun loadPlaylists() {
         val current = detail ?: return
-        if (playlists != null || loadingPlaylists) return
+        if (playlists != null) return
+        if (loadingPlaylists &&
+            loadingPlaylistsOwner == generation
+        ) return
         val gen = generation
         loadingPlaylists = true
+        loadingPlaylistsOwner = gen
         playlistsError = null
         scope.launch {
             try {
@@ -175,7 +197,10 @@ fun ChannelPage(
                     playlistsError = "Playlist gagal dimuat."
                 }
             } finally {
-                loadingPlaylists = false
+                if (loadingPlaylistsOwner == gen) {
+                    loadingPlaylists = false
+                    loadingPlaylistsOwner = -1
+                }
             }
         }
     }
@@ -188,10 +213,11 @@ fun ChannelPage(
 
     fun loadMore() {
         val current = detail ?: return
-        if (loadingMore) return
+        if (loadingMore && loadingMoreOwner == generation) return
         val gen = generation
         val forTab = tab
         loadingMore = true
+        loadingMoreOwner = gen
         moreError = null
         scope.launch {
             try {
@@ -232,7 +258,10 @@ fun ChannelPage(
                     moreError = "Halaman berikut gagal dimuat."
                 }
             } finally {
-                loadingMore = false
+                if (loadingMoreOwner == gen) {
+                    loadingMore = false
+                    loadingMoreOwner = -1
+                }
             }
         }
     }
@@ -716,6 +745,9 @@ fun PlaylistPage(
     var loading by remember(item.url) { mutableStateOf(true) }
     var error by remember(item.url) { mutableStateOf<String?>(null) }
     var loadingMore by remember(item.url) { mutableStateOf(false) }
+    var loadingMoreOwner by remember(item.url) {
+        mutableIntStateOf(-1)
+    }
     var moreError by remember(item.url) {
         mutableStateOf<String?>(null)
     }
@@ -724,6 +756,8 @@ fun PlaylistPage(
 
     fun load() {
         val gen = ++generation
+        loadingMore = false
+        loadingMoreOwner = -1
         scope.launch {
             loading = true
             error = null
@@ -748,9 +782,11 @@ fun PlaylistPage(
 
     fun loadMore() {
         val current = detail ?: return
-        if (loadingMore || current.nextPage == null) return
+        if (current.nextPage == null) return
+        if (loadingMore && loadingMoreOwner == generation) return
         val gen = generation
         loadingMore = true
+        loadingMoreOwner = gen
         moreError = null
         scope.launch {
             try {
@@ -770,7 +806,10 @@ fun PlaylistPage(
                     moreError = "Halaman berikut gagal dimuat."
                 }
             } finally {
-                loadingMore = false
+                if (loadingMoreOwner == gen) {
+                    loadingMore = false
+                    loadingMoreOwner = -1
+                }
             }
         }
     }

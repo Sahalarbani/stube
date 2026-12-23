@@ -881,3 +881,11 @@
   rethrow, cap manual queue keras 300. DB_VERSION=3 terbukti,
   uploader_url/avatar ditulis recordPlayStart + dibaca riwayat,
   uploaderUrl semua jalur toItem extractor + cache FeedLoad.
+  Race flag roxmax (wajib sebelum merge): flag loadingMore/
+  loadingPlaylists (channel + playlist) kini dimiliki generasi
+  request pemasangnya (loadingMoreOwner/loadingPlaylistsOwner);
+  finally request lama tidak mematikan flag generasi baru, dan
+  load() generasi baru melepas flag lama supaya pagination/tab
+  Playlist tidak macet menunggu request basi (hasil basi tetap
+  dibuang token generasi). Branch review/v0.11.0-channel-playlist
+  CI dispatch sebelum merge main.
