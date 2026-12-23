@@ -648,7 +648,7 @@ fun STubeApp() {
                 .filter { it.url != video.url }
                 .take(2)
             val jobs = mutableListOf<kotlinx.coroutines.Deferred<
-                Pair<String, List<VideoItem>?>>>>()
+                Pair<String, List<VideoItem>?>>>()
             jobs += sourceScope.async {
                 "related" to fetchRelated(video.url)
             }

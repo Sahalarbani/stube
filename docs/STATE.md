@@ -635,3 +635,13 @@
   gerbang masih bisa ditipu dua kata bermakna bersama yang
   kebetulan sama, dan daftar kata generik baru Inggris saja
   (judul generik Indonesia bisa terbaca bermakna).
+- v0.9.5 temuan HP v0.9.4 18:31 WIB: Berikutnya tidak bocor
+  lagi, tapi buffering ~21 dtk (state 2 18:31:20 -> state 3
+  18:31:41, tanpa 403/timeout). Mode Auto sekarang turun
+  kualitas nyata saat buffering >=10 dtk (satu tingkat per
+  episode, cap monoton per video = hysteresis tidak naik-
+  turun, lantai 240p, manual tidak disentuh), log
+  STubePlayback durasi buffering + kualitas aktif dan
+  STubeResolver auto turun/diterapkan. CI branch pertama
+  51321655719 merah dari edit generik MainActivity sendiri
+  (>>>> berlebih), diperbaiki.

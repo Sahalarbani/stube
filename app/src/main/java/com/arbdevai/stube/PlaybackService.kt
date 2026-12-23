@@ -153,6 +153,14 @@ class PlaybackService : MediaSessionService() {
     // 403 awal sebelum resume diterapkan membuat
     // currentPosition nol, posisi user tidak boleh hilang.
     private var intendedPositionMs = 0L
+    // Auto turun kualitas saat buffering berkepanjangan:
+    // bufferingSinceMs awal episode, runnable satu per episode,
+    // autoCapHeight monoton per video (hysteresis, tidak naik
+    // lagi dalam video sama; reset hanya ganti video).
+    private var bufferingSinceMs = 0L
+    private var autoDowngradeRunnable: Runnable? = null
+    private var autoCapHeight = 0
+    private var autoDowngradeJob: Job? = null
 
     /**
      * Putaran yang menunggu bukti STATE_READY sebelum dicatat ke
@@ -166,6 +174,105 @@ class PlaybackService : MediaSessionService() {
     )
 
     private var pendingRecord: PendingRecord? = null
+
+    private fun isAutoQuality(): Boolean =
+        getSharedPreferences("stube_player", MODE_PRIVATE)
+            .getBoolean("quality_auto", true)
+
+    private fun cancelAutoDowngrade() {
+        autoDowngradeRunnable?.let { handler.removeCallbacks(it) }
+        autoDowngradeRunnable = null
+    }
+
+    /**
+     * Buffering >= 10 dtk di mode Auto: turun satu tingkat
+     * kualitas NYATA (re-resolve segar, posisi dipertahankan),
+     * bukan hanya cap awal dari waktu resolve. Manual tidak
+     * disentuh. Satu penurunan per episode; cap monoton per
+     * video mencegah naik-turun berulang.
+     */
+    private fun scheduleAutoDowngrade(player: ExoPlayer) {
+        cancelAutoDowngrade()
+        val url = queue.current?.url ?: return
+        val runnable = Runnable {
+            autoDowngradeRunnable = null
+            if (stopping || queue.current?.url != url ||
+                player.playbackState != Player.STATE_BUFFERING ||
+                !player.playWhenReady || !isAutoQuality()
+            ) {
+                return@Runnable
+            }
+            val bufferingMs =
+                System.currentTimeMillis() - bufferingSinceMs
+            val cap = PlaybackPolicy.autoDowngradeCap(
+                currentQualityHeight, bufferingMs
+            ) ?: return@Runnable
+            if (autoCapHeight in 1..cap) return@Runnable
+            autoCapHeight = cap
+            val positionMs = player.currentPosition
+                .takeIf { it > 0 } ?: intendedPositionMs
+            Log.w(
+                "STubeResolver",
+                "auto turun kualitas buffering=" +
+                    bufferingMs + "ms dari=" +
+                    currentQualityHeight + "p ke<=" + cap + "p"
+            )
+            autoDowngradeJob?.cancel()
+            autoDowngradeJob = scope.launch {
+                try {
+                    val fresh = ExtractorRepo.resolve(url)
+                    if (stopping || queue.current?.url != url ||
+                        !isAutoQuality()
+                    ) {
+                        return@launch
+                    }
+                    val quality = PlaybackPolicy.pickQuality(
+                        fresh.qualities, cap
+                    ) ?: return@launch
+                    if (quality.height >= currentQualityHeight &&
+                        currentQualityHeight > 0
+                    ) {
+                        return@launch
+                    }
+                    player.setMediaItem(
+                        MediaItems.buildMediaItem(
+                            fresh, quality,
+                            pendingRecord?.source
+                                ?: PlaySource.MANUAL,
+                            pendingRecord?.sessionId ?: "",
+                            positionMs
+                        ),
+                        if (queue.current?.isLive == true) {
+                            C.TIME_UNSET
+                        } else {
+                            positionMs
+                        }
+                    )
+                    player.prepare()
+                    player.playWhenReady = true
+                    Log.i(
+                        "STubeResolver",
+                        "auto kualitas diterapkan " +
+                            quality.label + " posisi=" +
+                            positionMs + "ms"
+                    )
+                } catch (e: CancellationException) {
+                    throw e
+                } catch (e: Exception) {
+                    Log.w(
+                        "STubeResolver",
+                        "auto turun kualitas gagal: " +
+                            e.message
+                    )
+                }
+            }
+        }
+        autoDowngradeRunnable = runnable
+        handler.postDelayed(
+            runnable,
+            PlaybackPolicy.AUTO_DOWNGRADE_BUFFERING_MS
+        )
+    }
 
     private fun refreshQualityPref() {
         val prefs = getSharedPreferences(
@@ -395,7 +502,27 @@ class PlaybackService : MediaSessionService() {
     private fun playerListener(player: ExoPlayer): Player.Listener =
         object : Player.Listener {
             override fun onPlaybackStateChanged(playbackState: Int) {
+                if (playbackState == Player.STATE_BUFFERING) {
+                    if (bufferingSinceMs == 0L) {
+                        bufferingSinceMs =
+                            System.currentTimeMillis()
+                    }
+                    scheduleAutoDowngrade(player)
+                }
                 if (playbackState == Player.STATE_READY) {
+                    if (bufferingSinceMs > 0L) {
+                        Log.i(
+                            "STubePlayback",
+                            "buffering selesai durasi=" +
+                                (System.currentTimeMillis() -
+                                    bufferingSinceMs) +
+                                "ms kualitas=" +
+                                currentQualityHeight + "p auto=" +
+                                isAutoQuality()
+                        )
+                        bufferingSinceMs = 0L
+                    }
+                    cancelAutoDowngrade()
                     errorRetries = 0
                     // Stream terbukti jalan: jatah tangga resolver
                     // penuh lagi untuk penolakan berikutnya.
@@ -582,6 +709,10 @@ class PlaybackService : MediaSessionService() {
                     recoveryGeneration++
                     recoveryJob?.cancel()
                     recoveryJob = null
+                    autoCapHeight = 0
+                    bufferingSinceMs = 0L
+                    cancelAutoDowngrade()
+                    autoDowngradeJob?.cancel()
                     // Item baru dari UI (bukan transisi antrean
                     // service, yang sudah commit duluan):
                     // antrean lama tidak berlaku lagi, kecuali

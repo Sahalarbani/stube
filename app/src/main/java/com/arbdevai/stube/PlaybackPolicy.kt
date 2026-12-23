@@ -87,6 +87,31 @@ object PlaybackPolicy {
         hasPrevious: Boolean
     ): Boolean = !hasPrevious || positionMs > PREVIOUS_RESTART_MS
 
+    /**
+     * Auto turun kualitas NYATA saat buffering berkepanjangan
+     * (bukti HP v0.9.4: buffering ~21 dtk tanpa 403/timeout,
+     * cap dari waktu resolve saja tidak cukup). Hysteresis:
+     * hanya TURUN satu tingkat per episode buffering, tidak
+     * pernah naik lagi dalam video yang sama (cap monoton
+     * disimpan service per item), lantai 240p. Manual tidak
+     * pernah disentuh — pemanggil memeriksa preferensi Auto.
+     * null = tidak turun (belum lama / sudah lantai / audio).
+     */
+    const val AUTO_DOWNGRADE_BUFFERING_MS = 10_000L
+
+    fun autoDowngradeCap(
+        currentHeight: Int,
+        bufferingMs: Long
+    ): Int? {
+        if (bufferingMs < AUTO_DOWNGRADE_BUFFERING_MS) return null
+        return when {
+            currentHeight > 480 -> 480
+            currentHeight > 360 -> 360
+            currentHeight > 240 -> 240
+            else -> null
+        }
+    }
+
     fun shouldStopOnTaskRemoved(
         playWhenReady: Boolean,
         mediaItemCount: Int

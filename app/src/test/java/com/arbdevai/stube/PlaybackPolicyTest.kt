@@ -141,4 +141,30 @@ class PlaybackPolicyTest {
             PlaybackPolicy.shouldStopOnTaskRemoved(false, 0)
         )
     }
+
+    @Test
+    fun autoTurunKualitasSaatBufferingLamaDenganHysteresis() {
+        // Buffering singkat: tidak turun (anti naik-turun).
+        assertEquals(
+            null, PlaybackPolicy.autoDowngradeCap(720, 9_999)
+        )
+        // Bukti HP: ~21 dtk buffering di 720p -> turun 480p.
+        assertEquals(
+            480, PlaybackPolicy.autoDowngradeCap(720, 21_000)
+        )
+        // Episode berikutnya turun lagi satu tingkat saja.
+        assertEquals(
+            360, PlaybackPolicy.autoDowngradeCap(480, 15_000)
+        )
+        assertEquals(
+            240, PlaybackPolicy.autoDowngradeCap(360, 15_000)
+        )
+        // Lantai: 240p/audio tidak turun lagi.
+        assertEquals(
+            null, PlaybackPolicy.autoDowngradeCap(240, 60_000)
+        )
+        assertEquals(
+            null, PlaybackPolicy.autoDowngradeCap(0, 60_000)
+        )
+    }
 }
