@@ -8,6 +8,7 @@ import android.os.Handler
 import android.os.Looper
 import android.os.Message
 import android.util.Log
+import android.view.View
 import android.view.ViewGroup
 import android.webkit.CookieManager
 import android.webkit.JavascriptInterface
@@ -444,7 +445,18 @@ fun WebFeedScreen(
     }
 
     Box(modifier = modifier.background(Tokens.BackgroundBrush)) {
-        AndroidView(factory = { webView }, modifier = Modifier.fillMaxSize())
+        // Saat tab Beranda aktif WebView benar-benar GONE: tidak
+        // digambar dan tidak bisa menerima sentuhan, jadi tap di
+        // Beranda tidak mungkin bocor ke halaman web tersembunyi.
+        // (v0.4.0 mencegah bocor dengan consume sentuhan di root
+        // aplikasi — itu menelan semua sentuhan, jangan ulangi.)
+        AndroidView(
+            factory = { webView },
+            update = { view ->
+                view.visibility = if (visible) View.VISIBLE else View.GONE
+            },
+            modifier = Modifier.fillMaxSize()
+        )
         if (progress in 1..99) {
             LinearProgressIndicator(
                 progress = { progress / 100f },

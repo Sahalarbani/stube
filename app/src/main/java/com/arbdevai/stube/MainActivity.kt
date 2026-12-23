@@ -118,18 +118,16 @@ class MainActivity : ComponentActivity() {
                     onSurface = Color.White
                 )
             ) {
+                // JANGAN pasang pointerInput consume di root ini:
+                // v0.4.0 melakukannya untuk mencegah sentuhan bocor
+                // ke WebView tersembunyi, hasilnya SEMUA sentuhan
+                // aplikasi tertelan (freeze sentuhan di HP user).
+                // WebView tersembunyi dicegah menerima sentuhan di
+                // WebFeed.kt lewat visibility GONE.
                 Box(
                     modifier = Modifier
                         .fillMaxSize()
                         .background(Tokens.BackgroundBrush)
-                        .pointerInput(Unit) {
-                            awaitPointerEventScope {
-                                while (true) {
-                                    awaitPointerEvent().changes
-                                        .forEach { it.consume() }
-                                }
-                            }
-                        }
                 ) {
                     STubeApp()
                 }

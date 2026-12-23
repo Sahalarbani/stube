@@ -79,3 +79,16 @@
   Ikon navbar vector drawable sendiri (material-icons-core tidak
   diasumsikan punya ikon yang dibutuhkan). Rilis ini juga bukti
   panel update v0.3.1 di HP user (asset STube-v0.4.0.apk).
+- v0.4.1 (2026-12-23): PERBAIKAN FREEZE SENTUHAN v0.4.0. Akar:
+  Box root di MainActivity.onCreate diberi pointerInput consume
+  semua perubahan sentuhan (anti-bocor ke WebView tersembunyi yang
+  ditaruh di tempat salah) -> aplikasi tampil normal, proses hidup,
+  tanpa ANR/crash, tapi tidak bisa disentuh sama sekali di HP user.
+  Perbaikan: consume root dihapus total; WebView saat tab Beranda
+  visibility GONE lewat AndroidView update di WebFeed.kt (tidak
+  digambar, tidak menerima sentuhan); lapisan Beranda opak biasa.
+  Audit pola consume lain: hanya detectTapGestures di kotak video
+  player dan detectDragGestures+consume di miniplayer, keduanya
+  terbatas area komponennya. CI guard: grep awaitPointerEvent di
+  app/src/main/java = CI merah. User mungkin perlu unduh manual
+  v0.4.1 karena v0.4.0 tidak bisa disentuh untuk tap popup update.
