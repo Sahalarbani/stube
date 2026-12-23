@@ -588,3 +588,60 @@
   item/pemulihan. Panel status bar = media controls Android
   merender metadata kita (judul/artis/thumbnail terlebar dari
   extractor), bukan UI YouTube. Phone-proof BELUM.
+- v0.9.5 gerbang keras provisional LOKAL 2026-12-23, BELUM PUSH
+  (paket review roxmax wajib sebelum push:
+  ~/workspace/stube/review/stube-v095-gate.txt). Vonis susulan
+  roxmax atas v0.9.4: hukuman skor lunak (gerbang 7.0 + durasi
+  10.0) masih bisa kalah personal/trending, provisional tampil
+  + disinkronkan ke service sebelum related tiba sehingga
+  autoplay/next bisa memutar tebakan asing; token TALK sempit
+  (podcast tanpa token tetap lolos), hukuman durasi tebing
+  (601 dtk / 19 menit / 15 menit dari lagu 3 menit tidak kena),
+  closeness 0.15 bisa dilewati kata generik. Perbaikan akar:
+  QueueContext.provisional + gerbang KERAS mode Nyambung —
+  provisional hanya meloloskan kandidat berbukti related ATAU
+  kedekatan bermakna tinggi (kata generik acoustic/love/songs/
+  playlist tidak dihitung; artis/channel sama + 1 kata bermakna
+  cukup) + durasi diketahui sepadan rasio <=2,5 + tanpa
+  penanda asing + bukan varian. Sisanya heldReserve: tidak
+  tampil, tidak masuk playbackOrder, tidak disinkronkan ke
+  service, autoplay/next sebelum related tidak memutarnya.
+  Tidak ada lolos = tampil kosong + notice "Menunggu related…"
+  jujur; related gagal total = notice ditahan, tidak dilepas
+  diam-diam saat timeout. Teratas beku pun kena gerbang saat
+  provisional. Trending tiba duluan bukan related, gerbang
+  tetap. Related tiba = susun ulang penuh menggantikan
+  provisional. Campuran/Untukmu provisional tidak ditahan.
+  Hukuman durasi diganti rasio log mulus
+  (durationMismatchPenalty, koefisien per mode, tanpa tebing).
+  Test baru: pool provisional tanpa related (podcast tanpa
+  token TALK + playlist akustik + podcast Jepang + Joji),
+  tanpa kandidat lolos (nextUp null), related tiba
+  menggantikan, kata generik bukan bukti, durasi mulus kasus
+  tebing, Campuran tidak ditahan. Tidak rollback v0.9.4.
+  Phone-proof BELUM.
+
+- v0.9.5 catatan roxmax sebelum merge: notice related gagal
+  dibedakan eksplisit dari masih memuat (relatedFailed hanya
+  dari job related selesai error/timeout/kosong; timeout total
+  yang mendahului related menampilkan menunggu, bukan gagal).
+  heldReserve hanya kandidat GAGAL gerbang (lolos gerbang tapi
+  tidak terpilih tidak menggelembungkan held/notice/log).
+  isVariantOf tidak lagi mengasumsikan artis sebelum hubung:
+  format judul-artis terbalik dites (lagu sama varian, lagu
+  beda artis multi-kata sama bukan varian, format silang
+  varian); entryOf memakai isVariantOf yang sama.
+  Risiko sisa dicatat apa adanya, tidak memblokir: bukti kuat
+  gerbang masih bisa ditipu dua kata bermakna bersama yang
+  kebetulan sama, dan daftar kata generik baru Inggris saja
+  (judul generik Indonesia bisa terbaca bermakna).
+- v0.9.5 temuan HP v0.9.4 18:31 WIB: Berikutnya tidak bocor
+  lagi, tapi buffering ~21 dtk (state 2 18:31:20 -> state 3
+  18:31:41, tanpa 403/timeout). Mode Auto sekarang turun
+  kualitas nyata saat buffering >=10 dtk (satu tingkat per
+  episode, cap monoton per video = hysteresis tidak naik-
+  turun, lantai 240p, manual tidak disentuh), log
+  STubePlayback durasi buffering + kualitas aktif dan
+  STubeResolver auto turun/diterapkan. CI branch pertama
+  51321655719 merah dari edit generik MainActivity sendiri
+  (>>>> berlebih), diperbaiki.
