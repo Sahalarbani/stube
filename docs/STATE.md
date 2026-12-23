@@ -1033,3 +1033,7 @@
   Phone-proof BELUM: overlap log antar-refresh, refresh
   terasa ganti komposisi, append scroll, Nyambung tidak
   bocor video panjang asing 5 pertama.
+  CI B: merah 51356646288/51356722164 (2 test: inti
+  relevansi + bocor playbackOrder), merah 51357329474
+  (pool tipis), hijau 51357842400 + 51357880067 commit
+  c669a64. Rilis main sesudah ini. Phone-proof BELUM.
