@@ -154,8 +154,8 @@ data class SessionSignals(
         if (watchedSec !in 1..14) return this
         val channel = video.uploader.trim().lowercase()
         return copy(
-            skippedCores = (skippedCores + titleCoreTokens(video.title))
-                .takeLast(20),
+            skippedCores = (skippedCores +
+                listOf(titleCoreTokens(video.title))).takeLast(20),
             skippedChannels = if (channel.isBlank()) {
                 skippedChannels
             } else {
@@ -171,8 +171,8 @@ data class SessionSignals(
         if (watchedFraction <= 0.8) return this
         val channel = video.uploader.trim().lowercase()
         return copy(
-            completedCores = (completedCores + titleCoreTokens(video.title))
-                .takeLast(20),
+            completedCores = (completedCores +
+                listOf(titleCoreTokens(video.title))).takeLast(20),
             completedChannels = if (channel.isBlank()) {
                 completedChannels
             } else {

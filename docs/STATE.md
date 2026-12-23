@@ -291,3 +291,7 @@
   Status bukti lama: Beranda jaringan lambat v0.8.2 + in-app
   update v0.8.3 tinggal dibuktikan di HP (user sudah update,
   player jalan di screenshot 16:38; belum bukti tuntas).
+  CI 51303976263 merah: List<Set<String>> + Set<String> memilih
+  overload plus(Iterable) -> List<Any> (2 instans SessionSignals).
+  Perbaikan listOf(...) di kedua instans; pola: tambah elemen
+  koleksi ke list koleksi selalu bungkus listOf.
