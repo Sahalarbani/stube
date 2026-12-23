@@ -141,9 +141,16 @@ object PlayerController {
             val item = mediaItem ?: current.currentMediaItem
                 ?: return
             val entry = MediaItems.queueEntryOf(item)
-            if (entry.url.isBlank() ||
-                entry.url == _state.value.url
-            ) {
+            if (entry.url.isBlank()) return
+            if (entry.url == _state.value.url) {
+                // Item sama, format berubah (pemulihan resolver,
+                // mis. turun kualitas/audio saja): kualitas UI
+                // mengikuti, bukan tertinggal format lama.
+                _state.value = _state.value.copy(
+                    quality = qualityOf(item),
+                    buffering = current.playbackState ==
+                        Player.STATE_BUFFERING
+                )
                 return
             }
             val extras = item.mediaMetadata.extras
@@ -203,15 +210,26 @@ object PlayerController {
         val height = extras.getInt(
             MediaItems.EXTRA_QUALITY_HEIGHT, 0
         )
-        if (height <= 0) return null
+        val label = extras.getString(
+            MediaItems.EXTRA_QUALITY_LABEL
+        )
+        if (height <= 0) {
+            // Audio-only pemulihan: jujur di UI sebagai
+            // "Audio", bukan kualitas hilang tanpa penjelasan.
+            return if (label == "Audio") QualityOption(
+                height = 0,
+                videoUrl = item.localConfiguration?.uri
+                    ?.toString() ?: "",
+                audioUrl = null,
+                label = "Audio"
+            ) else null
+        }
         return QualityOption(
             height = height,
             videoUrl = item.localConfiguration?.uri?.toString()
                 ?: "",
             audioUrl = extras.getString(MediaItems.EXTRA_AUDIO_URL),
-            label = extras.getString(
-                MediaItems.EXTRA_QUALITY_LABEL
-            ) ?: "${height}p"
+            label = label ?: "${height}p"
         )
     }
 
@@ -522,7 +540,8 @@ object PlayerController {
         connected.setMediaItem(
             MediaItems.buildMediaItem(
                 request.video, request.quality,
-                request.source, request.sessionId
+                request.source, request.sessionId,
+                request.startPositionMs.coerceAtLeast(0)
             ),
             if (request.video.isLive) {
                 0

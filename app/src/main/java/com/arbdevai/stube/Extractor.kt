@@ -49,7 +49,13 @@ data class ResolvedVideo(
     val extractionMs: Long,
     val viewCount: Long = 0,
     val isLive: Boolean = false,
-    val uploaderAvatar: String? = null
+    val uploaderAvatar: String? = null,
+    // Tangga resolver anti-403: progressive murni (video+audio
+    // menyatu, audioUrl null) dan audio terbaik, dipisah dari
+    // qualities gabungan agar langkah pemulihan bisa memilih
+    // jalur format yang benar-benar berbeda.
+    val progressiveQualities: List<QualityOption> = emptyList(),
+    val bestAudioUrl: String? = null
 )
 
 /**
@@ -213,18 +219,24 @@ object ExtractorRepo {
                     )
                 }
             }
-        // Progressive (video+audio menyatu) sebagai cadangan.
+        // Progressive (video+audio menyatu) sebagai cadangan,
+        // sekaligus daftar murni untuk tangga resolver.
+        val progressiveByHeight = linkedMapOf<Int, QualityOption>()
         info.videoStreams
             .filter { it.isUrl && it.height > 0 }
             .sortedByDescending { it.bitrate }
             .forEach { stream ->
-                if (!byHeight.containsKey(stream.height)) {
-                    byHeight[stream.height] = QualityOption(
+                if (!progressiveByHeight.containsKey(stream.height)) {
+                    progressiveByHeight[stream.height] = QualityOption(
                         height = stream.height,
                         videoUrl = stream.content,
                         audioUrl = null,
                         label = "${stream.height}p"
                     )
+                }
+                if (!byHeight.containsKey(stream.height)) {
+                    byHeight[stream.height] =
+                        progressiveByHeight.getValue(stream.height)
                 }
             }
 
@@ -241,7 +253,10 @@ object ExtractorRepo {
             extractionMs = elapsed,
             viewCount = info.viewCount,
             isLive = info.streamType == StreamType.LIVE_STREAM,
-            uploaderAvatar = info.uploaderAvatars.maxByOrNull { it.width }?.url
+            uploaderAvatar = info.uploaderAvatars.maxByOrNull { it.width }?.url,
+            progressiveQualities = progressiveByHeight.values
+                .sortedByDescending { it.height },
+            bestAudioUrl = bestAudio?.content
         )
     }
 }
