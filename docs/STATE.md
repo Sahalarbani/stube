@@ -1015,3 +1015,12 @@
   20 + append reserve 20 saat scroll dekat bawah sampai
   pool habis (bukan regresi scroll), impresi sekali per
   video per sesi (recordImpressionsOncePerSession).
+  CI branch pertama 51356646288 MERAH 2/114 test, audit pola:
+  (1) guard bocor hanya fase tampil, display ketat <5 membuat
+  bocor masuk reserve posisi putar <5 — guard kini 5 pertama
+  urutan putar semua fase/pelonggaran, kecuali pool habis
+  total selain bocor (ekor reserve daripada autoplay kosong);
+  (2) test inti relevansi menuntut 10/10 inti di 20 pertama,
+  mustahil bersama larangan 10 atas + 2 slot eksplorasi
+  (maks 9), bukti simulasi 9/10 — test diluruskan >=8 + 5
+  teratas inti tetap tampil.

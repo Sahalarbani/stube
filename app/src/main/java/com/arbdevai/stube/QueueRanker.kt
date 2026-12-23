@@ -903,16 +903,13 @@ fun rankQueue(
     }
     val frozenCount = selected.size
 
-    fun eligible(
-        entry: Entry,
-        level: Int,
-        topFiveGuard: Boolean = false
-    ): Boolean {
-        // Guard bocor Nyambung: dilarang 5 pertama TAMPIL di
-        // tingkat pelonggaran mana pun; reserve boleh (turun
-        // bawah), jadi hanya fase tampil yang mengaktifkan ini.
-        if (topFiveGuard &&
-            context.mode == QueueMode.CONNECTED &&
+    fun eligible(entry: Entry, level: Int): Boolean {
+        // Guard bocor Nyambung: dilarang 5 pertama URUTAN PUTAR
+        // di tingkat pelonggaran mana pun, termasuk reserve:
+        // reserve di posisi 3 tetap autoplay ketiga (bukti CI
+        // 51356646288, display ketat <5 lalu bocor masuk
+        // reserve posisi <5).
+        if (context.mode == QueueMode.CONNECTED &&
             entry.leakGuard &&
             selected.size < QueueLimits.VARIANT_MIN_INDEX
         ) {
@@ -977,8 +974,7 @@ fun rankQueue(
     fun fill(
         target: Int,
         level: Int,
-        hardGateOnly: Boolean = false,
-        topFiveGuard: Boolean = false
+        hardGateOnly: Boolean = false
     ): Int {
         var taken = 0
         while (selected.size < target && pool.isNotEmpty()) {
@@ -986,7 +982,7 @@ fun rankQueue(
             var bestScore = Double.NEGATIVE_INFINITY
             for (entry in pool) {
                 if (hardGateOnly && !entry.hardGatePass) continue
-                if (!eligible(entry, level, topFiveGuard)) continue
+                if (!eligible(entry, level)) continue
                 val score = adjusted(entry)
                 if (score > bestScore ||
                     (score == bestScore && best != null &&
@@ -996,7 +992,27 @@ fun rankQueue(
                     best = entry
                 }
             }
-            val pick = best ?: break
+            // Pool habis total selain bocor: bocor boleh jadi
+            // ekor reserve daripada autoplay kosong. Selama
+            // kandidat non-bocor masih ada (walau terblokir
+            // batas topik/artis level ini), jangan menyerah:
+            // pelonggaran reserve akan mengambil mereka dulu
+            // sampai 5 pertama terisi non-bocor.
+            val desperate = if (best == null &&
+                context.mode == QueueMode.CONNECTED &&
+                pool.isNotEmpty() &&
+                pool.all { it.leakGuard } &&
+                (!hardGateOnly || pool.any { it.hardGatePass })
+            ) {
+                pool.filter { !hardGateOnly || it.hardGatePass }
+                    .maxWithOrNull(
+                        compareBy<Entry> { adjusted(it) }
+                            .thenBy { -it.order }
+                    )
+            } else {
+                null
+            }
+            val pick = best ?: desperate ?: break
             pool.remove(pick)
             selected.add(pick)
             taken++
@@ -1010,8 +1026,7 @@ fun rankQueue(
     // "menunggu related"), bukan tebakan asing posisi 1.
     fill(
         QueueLimits.DISPLAY_SIZE, level = 0,
-        hardGateOnly = provisionalConnected,
-        topFiveGuard = true
+        hardGateOnly = provisionalConnected
     )
     val displayCount = selected.size
     if (provisionalConnected) {
