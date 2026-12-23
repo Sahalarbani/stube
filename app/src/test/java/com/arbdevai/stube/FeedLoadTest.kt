@@ -24,9 +24,11 @@ class FeedLoadTest {
         val startedAt = System.currentTimeMillis()
         val enough = async { delay(20); List(30) { it } }
         val slow = async { delay(10_000); listOf(99) }
+        // enough= wajib bernama: lambda terakhir kini onProgress.
         val done = collectPartial(
-            listOf(enough, slow), deadlineMs = 10_000
-        ) { results -> results.sumOf { it.size } >= 24 }
+            listOf(enough, slow), deadlineMs = 10_000,
+            enough = { results -> results.sumOf { it.size } >= 24 }
+        )
         assertEquals(1, done.size)
         assertTrue(System.currentTimeMillis() - startedAt < 2_000)
     }
