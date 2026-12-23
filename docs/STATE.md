@@ -1060,3 +1060,12 @@
   stripHtml entitas numerik/blok div-li, cap ter-log, cabang
   error play() + transisi item-sama ikut segarkan field baru.
   Test 6, validator hijau. Tetap LOKAL belum push/phone-proof.
+  Vonis roxmax v0.14.0: boleh branch CI. Syarat merge tap
+  timestamp toggle eksplisit diterapkan: Column tidak lagi
+  clickable; preview ketuk = expand, meta + baris
+  selengkapnya/Tutup = toggle, teks penuh hanya timestamp
+  seek (tap teks lain tidak toggle, tidak bergantung urutan
+  konsumsi tap anak/induk). Konfirmasi recovery: bukti HP
+  v0.11.0 2026-12-23 21:03 WIB 403 posisi 54,8 dtk, tangga
+  langkah 1/4, pulih sesudah 1 langkah = recovery 403
+  phone-proof parsial (satu kasus), bukan jaminan semua 403.
