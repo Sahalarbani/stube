@@ -164,6 +164,18 @@ object LocalDb {
                             if (oldVersion < 2) migrateToV2(db)
                             if (oldVersion < 3) migrateToV3(db)
                         }
+
+                        override fun onDowngrade(
+                            db: SQLiteDatabase,
+                            oldVersion: Int,
+                            newVersion: Int
+                        ) {
+                            // Skema aditif (kolom/tabel baru saja):
+                            // kode lama aman membacanya. Kosong
+                            // disengaja agar rollback APK tidak
+                            // crash membuka DB / memaksa hapus
+                            // data history personal.
+                        }
                     }
                 }
             }

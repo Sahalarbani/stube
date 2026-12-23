@@ -907,3 +907,7 @@
   dihapus, canonical persempit + test /watch /results /c/
   /user/, cache juga key detail.url, Ikuti anti double-tap.
   Phone-proof BELUM.
+  Vonis merge roxmax bersyarat: run branch hijau + dua fix
+  kecil ikut ter-CI: onDowngrade kosong (skema aditif,
+  rollback APK tidak crash DB) dan guard rebuild antrean
+  judul-kosong hanya non-manual (manualOrderArg == null).
