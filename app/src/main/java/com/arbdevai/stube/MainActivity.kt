@@ -6,6 +6,7 @@ import android.content.Intent
 import android.content.pm.ActivityInfo
 import android.graphics.BitmapFactory
 import android.os.Bundle
+import android.util.Log
 import androidx.activity.ComponentActivity
 import androidx.activity.compose.BackHandler
 import androidx.activity.compose.setContent
@@ -273,6 +274,10 @@ fun STubeApp() {
     var openError by remember { mutableStateOf<String?>(null) }
     var update by remember { mutableStateOf<UpdateUiState?>(null) }
     var updateJob by remember { mutableStateOf<Job?>(null) }
+    // Status cek update manual: selalu terlihat, tidak senyap.
+    var updateCheckStatus by remember { mutableStateOf<String?>(null) }
+    var updateCheckFailed by remember { mutableStateOf(false) }
+    var updateCheckJob by remember { mutableStateOf<Job?>(null) }
     var fullscreen by remember { mutableStateOf(false) }
     var category by remember { mutableStateOf(Categories.first()) }
     // Sesi aplikasi ini: minat sesaat dipisah dari profil jangka
@@ -541,6 +546,73 @@ fun STubeApp() {
         if (currentQuery.trim() == q) suggestions = result
     }
 
+    // Cek update independen dari pemuatan Beranda: jalan paralel,
+    // retry di Updater, kegagalan ter-log dan (manual) tampil.
+    fun checkUpdate(manual: Boolean) {
+        if (updateCheckJob?.isActive == true) {
+            if (manual) {
+                updateCheckStatus = "Sedang memeriksa update…"
+                updateCheckFailed = false
+            }
+            return
+        }
+        if (manual) {
+            updateCheckStatus = "Memeriksa update… " +
+                "versi terpasang ${BuildConfig.VERSION_NAME}."
+            updateCheckFailed = false
+        }
+        Log.i("STubeUpdate", "cek update dipicu manual=$manual")
+        updateCheckJob = scope.launch {
+            try {
+                when (val result = Updater.checkWithRetry()) {
+                    is UpdateCheckResult.Available -> {
+                        updateCheckStatus = null
+                        updateCheckFailed = false
+                        if (update == null) {
+                            update = UpdateUiState.Available(result.info)
+                        }
+                    }
+                    is UpdateCheckResult.UpToDate -> {
+                        Log.i(
+                            "STubeUpdate",
+                            "sudah terbaru ${result.latestVersion}"
+                        )
+                        if (manual) {
+                            updateCheckStatus = "Sudah versi terbaru " +
+                                "(${BuildConfig.VERSION_NAME})."
+                            updateCheckFailed = false
+                        }
+                    }
+                    is UpdateCheckResult.Failed -> {
+                        Log.w(
+                            "STubeUpdate",
+                            "cek update gagal tampil manual=$manual: " +
+                                result.message
+                        )
+                        if (manual) {
+                            updateCheckStatus = result.message
+                            updateCheckFailed = true
+                        }
+                    }
+                }
+            } catch (e: CancellationException) {
+                Log.i("STubeUpdate", "cek update dibatalkan")
+                throw e
+            } catch (e: Exception) {
+                Log.w(
+                    "STubeUpdate",
+                    "cek update gagal ${e.javaClass.simpleName}: " +
+                        "${e.message}"
+                )
+                if (manual) {
+                    updateCheckStatus = "Cek update gagal " +
+                        "(${e.javaClass.simpleName}). Coba lagi."
+                    updateCheckFailed = true
+                }
+            }
+        }
+    }
+
     // Alur update: panel tidak pernah hilang di tengah jalan. Tap Update
     // mengubah panel jadi progres unduhan asli, lalu verifikasi, lalu
     // izin install bila perlu, baru panel pemasang Android. Kegagalan
@@ -622,7 +694,12 @@ fun STubeApp() {
             PersonalFeedRepo.load(sessionId, onPartial)
         }
         refreshHistory()
-        Updater.check()?.let { update = UpdateUiState.Available(it) }
+    }
+
+    // Cek update TIDAK menunggu Beranda: efek terpisah, paralel,
+    // panel muncul walau Beranda error/lambat.
+    LaunchedEffect(Unit) {
+        checkUpdate(manual = false)
     }
 
     // Posisi player diperbarui berkala untuk slider dan miniplayer.
@@ -798,6 +875,25 @@ fun STubeApp() {
                         },
                         modifier = Modifier.weight(1f)
                     )
+                    Spacer(Modifier.width(Tokens.SpaceSm))
+                    TextButton(
+                        onClick = { checkUpdate(manual = true) },
+                        modifier = Modifier
+                            .clip(RoundedCornerShape(Tokens.RadiusPill))
+                            .background(Tokens.GlassFill)
+                            .border(
+                                Tokens.BorderWidth,
+                                Tokens.GlassBorder,
+                                RoundedCornerShape(Tokens.RadiusPill)
+                            )
+                    ) {
+                        Text(
+                            "Cek update",
+                            color = Tokens.TextPrimary,
+                            fontSize = Tokens.TextMeta,
+                            maxLines = 1
+                        )
+                    }
                 }
                 // Dropdown saran/riwayat pencarian: query kosong =
                 // riwayat lokal, mengetik = saran extractor. Panel
@@ -1204,6 +1300,32 @@ fun STubeApp() {
             text = { Text(error ?: "") },
             confirmButton = {
                 TextButton(onClick = { error = null }) { Text("Tutup") }
+            }
+        )
+    }
+
+    updateCheckStatus?.let { status ->
+        AlertDialog(
+            onDismissRequest = { updateCheckStatus = null },
+            title = { Text("Update STube") },
+            text = { Text(status) },
+            confirmButton = {
+                if (updateCheckFailed) {
+                    TextButton(onClick = { checkUpdate(manual = true) }) {
+                        Text("Coba lagi")
+                    }
+                } else {
+                    TextButton(onClick = { updateCheckStatus = null }) {
+                        Text("Tutup")
+                    }
+                }
+            },
+            dismissButton = {
+                if (updateCheckFailed) {
+                    TextButton(onClick = { updateCheckStatus = null }) {
+                        Text("Tutup")
+                    }
+                }
             }
         )
     }

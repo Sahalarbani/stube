@@ -13,6 +13,7 @@ import kotlinx.coroutines.currentCoroutineContext
 import kotlinx.coroutines.ensureActive
 import kotlinx.coroutines.isActive
 import kotlinx.coroutines.job
+import kotlinx.coroutines.delay
 import kotlinx.coroutines.withContext
 import okhttp3.OkHttpClient
 import okhttp3.Request
@@ -28,6 +29,14 @@ data class UpdateInfo(val version: String, val downloadUrl: String, val sizeByte
 
 /** Kegagalan update dengan sebab bahasa manusia, siap tampil di panel. */
 class UpdateException(message: String) : Exception(message)
+
+/** Hasil cek update: tidak pernah null senyap. */
+sealed interface UpdateCheckResult {
+    data class Available(val info: UpdateInfo) : UpdateCheckResult
+    data class UpToDate(val latestVersion: String) : UpdateCheckResult
+    data class Failed(val message: String, val retryable: Boolean) :
+        UpdateCheckResult
+}
 
 /**
  * Tahap panel update. Panel TIDAK hilang di tengah jalan: tap Update
@@ -81,6 +90,19 @@ object Updater {
         "https://api.github.com/repos/Sahalarbani/stube/releases/latest"
     private const val ASSET_PREFIX = "STube-"
     private const val TAG = "STubeUpdate"
+    // Klien cek: callTimeout nyata agar jaringan merayap tidak
+    // menggantung cek update ber-menit-menit (bug v0.8.2: panel
+    // tidak muncul, tanpa log, tanpa retry).
+    private val checkClient = OkHttpClient.Builder()
+        .connectTimeout(15, TimeUnit.SECONDS)
+        .readTimeout(20, TimeUnit.SECONDS)
+        .callTimeout(25, TimeUnit.SECONDS)
+        .followRedirects(true)
+        .followSslRedirects(true)
+        .build()
+
+    // Klien unduh: tanpa callTimeout karena APK 38 MB di jaringan
+    // lambat sah butuh lama; readTimeout menjaga koneksi mati.
     private val client = OkHttpClient.Builder()
         .connectTimeout(30, TimeUnit.SECONDS)
         .readTimeout(60, TimeUnit.SECONDS)
@@ -88,49 +110,154 @@ object Updater {
         .followSslRedirects(true)
         .build()
 
-    suspend fun check(): UpdateInfo? = withContext(Dispatchers.IO) {
-        try {
-            val request = Request.Builder()
-                .url(API)
-                .header("Accept", "application/vnd.github+json")
-                .build()
-            client.newCall(request).execute().use { resp ->
-                if (!resp.isSuccessful) {
-                    Log.w(TAG, "cek gagal HTTP ${resp.code}")
-                    return@withContext null
+    /**
+     * Cek update dengan retry terbatas untuk kegagalan jaringan /
+     * server sementara. Selalu mencatat mulai, tiap percobaan, HTTP
+     * code, dan kelas exception ke STubeUpdate; hasil tidak pernah
+     * null senyap.
+     */
+    suspend fun checkWithRetry(
+        attempts: Int = 3
+    ): UpdateCheckResult {
+        var last: UpdateCheckResult.Failed? = null
+        for (attempt in 1..attempts) {
+            Log.i(
+                TAG,
+                "cek update mulai percobaan $attempt/$attempts " +
+                    "lokal=${BuildConfig.VERSION_NAME}"
+            )
+            when (val result = checkOnce()) {
+                is UpdateCheckResult.Failed -> {
+                    last = result
+                    if (!result.retryable || attempt == attempts) {
+                        Log.w(
+                            TAG,
+                            "cek update gagal akhir: ${result.message}"
+                        )
+                        return result
+                    }
+                    val waitMs = attempt * 2_000L
+                    Log.w(
+                        TAG,
+                        "cek update gagal percobaan $attempt: " +
+                            "${result.message}; ulangi ${waitMs}ms lagi"
+                    )
+                    delay(waitMs)
                 }
-                val json = JSONObject(resp.body?.string() ?: "{}")
-                val tag = json.optString("tag_name").removePrefix("v")
-                val assets = json.optJSONArray("assets")
-                var found: UpdateInfo? = null
-                if (assets != null) {
-                    for (i in 0 until assets.length()) {
-                        val asset = assets.getJSONObject(i)
-                        val name = asset.optString("name")
-                        if (name.startsWith(ASSET_PREFIX) && name.endsWith(".apk")) {
-                            found = UpdateInfo(
-                                version = tag,
-                                downloadUrl = asset.optString("browser_download_url"),
-                                sizeBytes = asset.optLong("size")
-                            )
-                            break
-                        }
+                else -> return result
+            }
+        }
+        return last ?: UpdateCheckResult.Failed(
+            "Cek update gagal tanpa sebab tercatat. Coba lagi.",
+            retryable = true
+        )
+    }
+
+    private suspend fun checkOnce(): UpdateCheckResult =
+        withContext(Dispatchers.IO) {
+            try {
+                val request = Request.Builder()
+                    .url(API)
+                    .header("Accept", "application/vnd.github+json")
+                    .build()
+                checkClient.newCall(request).execute().use { resp ->
+                    Log.i(TAG, "cek update HTTP ${resp.code}")
+                    if (!resp.isSuccessful) {
+                        return@withContext UpdateCheckResult.Failed(
+                            "Server update menolak cek " +
+                                "(HTTP ${resp.code}). Coba lagi nanti.",
+                            retryable = resp.code >= 500 ||
+                                resp.code == 429
+                        )
+                    }
+                    val body = resp.body?.string()
+                    if (body.isNullOrBlank()) {
+                        Log.w(TAG, "cek update gagal: body kosong")
+                        return@withContext UpdateCheckResult.Failed(
+                            "Jawaban server update kosong. Coba lagi.",
+                            retryable = true
+                        )
+                    }
+                    parseRelease(body, BuildConfig.VERSION_NAME).also {
+                        Log.i(TAG, "cek update hasil: $it")
                     }
                 }
-                Log.i(
+            } catch (e: CancellationException) {
+                Log.i(TAG, "cek update dibatalkan")
+                throw e
+            } catch (e: Exception) {
+                Log.w(
                     TAG,
-                    "cek update: lokal=${BuildConfig.VERSION_NAME} tag=$tag " +
-                        "asset=${found != null}"
+                    "cek update gagal ${e.javaClass.simpleName}: " +
+                        "${e.message}"
                 )
-                if (found != null && isNewer(tag, BuildConfig.VERSION_NAME)) found else null
+                UpdateCheckResult.Failed(
+                    "Tidak bisa menjangkau server update " +
+                        "(${e.javaClass.simpleName}). " +
+                        "Periksa koneksi, lalu coba lagi.",
+                    retryable = true
+                )
             }
+        }
+
+    /**
+     * Parse respons releases/latest. Murni (tanpa Android/network)
+     * agar ter-unit-test. Asset wajib prefix "STube-" + ".apk":
+     * updater lama di HP user mencari pola yang sama, jangan diganti.
+     */
+    internal fun parseRelease(
+        jsonText: String,
+        localVersion: String
+    ): UpdateCheckResult {
+        val json = try {
+            JSONObject(jsonText)
         } catch (e: Exception) {
-            Log.w(TAG, "cek gagal: ${e.message}")
-            null
+            return UpdateCheckResult.Failed(
+                "Jawaban server update tidak terbaca. Coba lagi.",
+                retryable = true
+            )
+        }
+        val tag = json.optString("tag_name").removePrefix("v")
+        if (tag.isBlank()) {
+            return UpdateCheckResult.Failed(
+                "Server update tidak memberi nomor versi. Coba lagi.",
+                retryable = true
+            )
+        }
+        val assets = json.optJSONArray("assets")
+        var found: UpdateInfo? = null
+        if (assets != null) {
+            for (i in 0 until assets.length()) {
+                val asset = assets.getJSONObject(i)
+                val name = asset.optString("name")
+                if (name.startsWith(ASSET_PREFIX) &&
+                    name.endsWith(".apk")
+                ) {
+                    found = UpdateInfo(
+                        version = tag,
+                        downloadUrl =
+                            asset.optString("browser_download_url"),
+                        sizeBytes = asset.optLong("size")
+                    )
+                    break
+                }
+            }
+        }
+        if (found == null || found.downloadUrl.isBlank()) {
+            return UpdateCheckResult.Failed(
+                "Rilis $tag belum punya file APK STube. " +
+                    "Coba lagi nanti.",
+                retryable = true
+            )
+        }
+        return if (isNewer(tag, localVersion)) {
+            UpdateCheckResult.Available(found)
+        } else {
+            UpdateCheckResult.UpToDate(tag)
         }
     }
 
-    private fun isNewer(remote: String, local: String): Boolean {
+    internal fun isNewer(remote: String, local: String): Boolean {
         val r = remote.split(".").map { it.toIntOrNull() ?: 0 }
         val l = local.split(".").map { it.toIntOrNull() ?: 0 }
         for (i in 0 until maxOf(r.size, l.size)) {
@@ -236,7 +363,7 @@ object Updater {
             )
         } catch (e: SSLException) {
             part.delete()
-            Log.w(TAG, "unduh gagal: SSL ${e.message}")
+            Log.w(TAG, "unduh gagal SSLException: ${e.message}")
             throw UpdateException(
                 "Koneksi aman ke server gagal. Coba lagi, atau ganti jaringan."
             )
@@ -248,7 +375,7 @@ object Updater {
                 Log.i(TAG, "unduh dibatalkan user, file .part dihapus")
                 throw CancellationException("Unduhan dibatalkan")
             }
-            Log.w(TAG, "unduh gagal: IO ${e.message}")
+            Log.w(TAG, "unduh gagal IOException: ${e.message}")
             throw UpdateException(
                 "Unduhan terputus di tengah jalan (${e.message ?: "koneksi bermasalah"}). " +
                     "Coba lagi."

@@ -13,8 +13,8 @@ android {
         applicationId = "com.arbdevai.stube"
         minSdk = 29
         targetSdk = 36
-        versionCode = 802
-        versionName = "0.8.2"
+        versionCode = 803
+        versionName = "0.8.3"
     }
 
     lint {
@@ -79,4 +79,6 @@ dependencies {
     implementation(libs.media3.ui)
     implementation(libs.newpipe.extractor)
     testImplementation(libs.junit)
+    // org.json asli untuk unit test JVM (stub Android melempar).
+    testImplementation(libs.json)
 }

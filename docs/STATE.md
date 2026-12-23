@@ -241,3 +241,21 @@
   tampil segera sambil refresh belakang; hasil parsial sumber
   pertama langsung tampil; skeleton berindikator detik berjalan.
   ANR diversifyQueue tetap termasuk.
+- v0.8.3 (2026-12-23): in-app update tidak fungsi (user di
+  v0.8.1, rilis v0.8.2 ada, panel tidak muncul, logcat tanpa
+  STubeUpdate). Akar rantai: Updater.check() sekali saat startup
+  sesudah load Beranda dipicu, gagal apa pun = null senyap tanpa
+  retry/tombol manual, OkHttp updater tanpa callTimeout
+  (connect 30/read 60 dtk, jaringan merayap menggantung).
+  Perbaikan: cek independen paralel (LaunchedEffect terpisah,
+  tidak menunggu Beranda), retry 3x jeda 2/4 dtk untuk gagal
+  jaringan/5xx/429, klien cek callTimeout 25 dtk (unduh tetap
+  tanpa callTimeout, APK besar di jaringan lambat sah lama),
+  hasil UpdateCheckResult Available/UpToDate/Failed tidak pernah
+  null, log STubeUpdate selalu (mulai/percobaan/HTTP/exception
+  class/hasil), tombol "Cek update" pill glass di header dengan
+  dialog status jujur (memeriksa/sudah terbaru/gagal + Coba
+  lagi). Panel Available lama tetap; nama asset STube-*.apk dan
+  endpoint releases/latest TIDAK diubah agar updater v0.8.1 di
+  HP user tetap bisa menerima v0.8.3. Unit test UpdaterTest
+  (parse/asset prefix/isNewer; org.json testImplementation).
