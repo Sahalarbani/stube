@@ -367,6 +367,11 @@ fun STubeApp() {
     var lastQueueProfile by remember {
         mutableStateOf<TasteProfile?>(null)
     }
+    // Related video sekarang sudah tiba untuk antrean ini?
+    // Selama belum, mode Nyambung provisional bergerbang keras:
+    // kandidat asing ditahan, tidak disinkronkan ke service,
+    // autoplay/next tidak memutar tebakan (vonis roxmax v0.9.4).
+    var queueRelatedArrived by remember { mutableStateOf(false) }
     var autoplay by remember {
         mutableStateOf(
             context.getSharedPreferences("stube_player", Context.MODE_PRIVATE)
@@ -515,7 +520,14 @@ fun STubeApp() {
     fun applyQueueResult(video: VideoItem, result: QueueResult) {
         queue = listOf(video) + result.playbackOrder
         queueDisplayCount = result.display.size
-        if (result.playbackOrder.isNotEmpty()) queueNotice = null
+        if (result.playbackOrder.isNotEmpty()) {
+            queueNotice = null
+        } else if (result.heldReserve.isNotEmpty()) {
+            // Gerbang keras menahan semua kandidat provisional:
+            // jujur menunggu related, bukan posisi 1 tebakan.
+            queueNotice = "Menunggu related… kandidat lain " +
+                "ditahan agar Berikutnya tetap nyambung."
+        }
         // Antrean dimiliki PlaybackService: hasil ranker UI
         // diserahkan ke sana agar next/prev/autoplay panel,
         // headset, dan latar belakang bekerja tanpa activity.
@@ -543,6 +555,7 @@ fun STubeApp() {
         queueBuilding = true
         queueNotice = null
         queueFrozenTop = emptyList()
+        queueRelatedArrived = false
         queueJob = scope.launch {
           try {
             val profile = withContext(Dispatchers.IO) {
@@ -569,6 +582,13 @@ fun STubeApp() {
                 emptyList()
             }
             var relatedPool = emptyList<VideoItem>()
+            var relatedArrived = false
+            // Gagal related harus EKSPLISIT (job related selesai
+            // error/timeout/kosong), bukan disimpulkan dari
+            // related belum tiba: selama memuat, notice yang
+            // benar "menunggu", bukan "gagal" (keduanya
+            // bertabrakan bila timeout total mendahului related).
+            var relatedFailed = false
             var trendingPool = trendingFresh
             fun currentPool(): List<QueueCandidate> =
                 buildCandidatePool(
@@ -582,7 +602,8 @@ fun STubeApp() {
                 rankQueue(
                     provisionalPool,
                     QueueContext(
-                        video, profile, queueMode, sessionSignals
+                        video, profile, queueMode, sessionSignals,
+                        provisional = true
                     )
                 )
             }
@@ -599,6 +620,7 @@ fun STubeApp() {
                 "STubeQueue",
                 "provisional tampil=${provisional.display.size} " +
                     "reserve=${provisional.reserve.size} " +
+                    "ditahan=${provisional.heldReserve.size} " +
                     "mode=${queueMode.key}"
             )
 
@@ -608,20 +630,25 @@ fun STubeApp() {
             val sourceScope = CoroutineScope(
                 Dispatchers.IO + SupervisorJob()
             )
-            suspend fun fetchRelated(url: String): List<VideoItem> =
+            // null = gagal/timeout eksplisit; daftar kosong =
+            // selesai tapi related memang kosong. Keduanya beda
+            // dari "masih memuat" (job belum selesai).
+            suspend fun fetchRelated(url: String): List<VideoItem>? =
                 try {
                     withTimeoutOrNull(FeedTimeouts.SOURCE_MS) {
                         ExtractorRepo.related(url)
-                    } ?: emptyList()
+                    }
+                } catch (e: CancellationException) {
+                    throw e
                 } catch (e: Exception) {
                     Log.w("STubeQueue", "related gagal: ${e.message}")
-                    emptyList()
+                    null
                 }
             val seeds = recentCompleted
                 .filter { it.url != video.url }
                 .take(2)
             val jobs = mutableListOf<kotlinx.coroutines.Deferred<
-                Pair<String, List<VideoItem>>>>()
+                Pair<String, List<VideoItem>?>>>>()
             jobs += sourceScope.async {
                 "related" to fetchRelated(video.url)
             }
@@ -659,9 +686,26 @@ fun STubeApp() {
                 if (queue.size <= 1) {
                     // Semua sumber gagal/kosong: jujur + coba lagi,
                     // bukan skeleton abadi atau error senyap.
-                    queueNotice = "Antrean kosong — related, " +
-                        "personal, dan trending gagal dimuat " +
-                        "(jaringan lambat?)."
+                    // Nyambung tanpa related: kandidat asing tetap
+                    // ditahan, tidak dilepas diam-diam saat timeout.
+                    queueNotice = if (queueMode ==
+                        QueueMode.CONNECTED && relatedFailed
+                    ) {
+                        "Related gagal dimuat — antrean Nyambung " +
+                            "ditahan agar tidak melompat genre. " +
+                            "Coba lagi atau ganti mode Campuran."
+                    } else if (queueMode ==
+                        QueueMode.CONNECTED && !relatedArrived
+                    ) {
+                        // Timeout total mendahului related yang
+                        // masih memuat: jujur menunggu, JANGAN
+                        // simpulkan gagal dari belum tiba.
+                        "Menunggu related… kandidat lain " +
+                            "ditahan agar Berikutnya tetap nyambung."
+                    } else {
+                        "Antrean kosong — related, personal, dan " +
+                            "trending gagal dimuat (jaringan lambat?)."
+                    }
                 }
                 Log.i(
                     "STubeQueue",
@@ -689,9 +733,21 @@ fun STubeApp() {
                         return@launch
                     }
                     when (kind) {
-                        "related", "seed" ->
-                            relatedPool = relatedPool + items
-                        "trending" -> trendingPool = items
+                        "related", "seed" -> {
+                            if (items.isNullOrEmpty()) {
+                                // Hanya job related video sekarang
+                                // yang menentukan gagal; seed kosong
+                                // bukan bukti related gagal.
+                                if (kind == "related") {
+                                    relatedFailed = true
+                                }
+                            } else {
+                                relatedPool = relatedPool + items
+                                relatedArrived = true
+                                queueRelatedArrived = true
+                            }
+                        }
+                        "trending" -> trendingPool = items.orEmpty()
                     }
                     remaining--
                     val pool = currentPool()
@@ -703,7 +759,10 @@ fun STubeApp() {
                             pool,
                             QueueContext(
                                 video, profile, queueMode,
-                                sessionSignals, frozenTop = frozen
+                                sessionSignals, frozenTop = frozen,
+                                // Trending tiba duluan bukan related:
+                                // gerbang keras tetap sampai related.
+                                provisional = !relatedArrived
                             )
                         )
                     }
@@ -751,12 +810,14 @@ fun STubeApp() {
         val generation = queueGeneration
         val version = ++queuePoolVersion
         val pool = lastQueuePool
+        val provisional = !queueRelatedArrived
         scope.launch {
             val result = withContext(Dispatchers.Default) {
                 rankQueue(
                     pool,
                     QueueContext(
-                        video, profile, mode, sessionSignals
+                        video, profile, mode, sessionSignals,
+                        provisional = provisional
                     )
                 )
             }

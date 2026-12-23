@@ -222,14 +222,29 @@ data class QueueContext(
      * Urutan apa adanya; hanya video sekarang, duplikat, dan
      * "Tidak tertarik" yang dibuang.
      */
-    val manualOrder: List<VideoItem>? = null
+    val manualOrder: List<VideoItem>? = null,
+    /**
+     * Related belum tiba (provisional). Mode Nyambung memakai
+     * GERBANG KERAS: hanya kandidat berbukti kuat yang boleh
+     * tampil/disinkronkan ke service; sisanya ditahan di
+     * heldReserve dan TIDAK ikut playbackOrder, jadi
+     * autoplay/next sebelum related tidak memutar tebakan asing.
+     */
+    val provisional: Boolean = false
 )
 
 data class QueueResult(
     val display: List<VideoItem>,
     val reserve: List<VideoItem>,
     /** Tingkat pelonggaran tertinggi yang benar-benar dipakai reserve. */
-    val reserveRelaxation: Int = 0
+    val reserveRelaxation: Int = 0,
+    /**
+     * Kandidat provisional Nyambung yang DITAHAN gerbang keras:
+     * tidak tampil, tidak disinkronkan, tidak diputar autoplay/
+     * next. Hanya penanda untuk UI/log/test sampai related tiba
+     * dan antrean disusun ulang penuh.
+     */
+    val heldReserve: List<VideoItem> = emptyList()
 ) {
     /** Urutan putar autoplay: tampil dulu, reserve sesudahnya. */
     val playbackOrder: List<VideoItem> get() = display + reserve
@@ -283,8 +298,41 @@ fun isVariantOf(title: String, currentTitle: String): Boolean {
     val coreA = titleCoreTokens(title)
     val coreB = titleCoreTokens(currentTitle)
     if (coreA.isEmpty() || coreB.isEmpty()) return false
-    val shared = coreA.intersect(coreB).size
-    return shared >= 2 && coreSimilarity(coreA, coreB) >= 0.6
+    val shared = coreA.intersect(coreB)
+    if (shared.size < 2 || coreSimilarity(coreA, coreB) < 0.6) {
+        return false
+    }
+    // Format hubung bisa artis-judul ATAU judul-artis
+    // ("500 Miles - Peter, Paul and Mary"): mengasumsikan artis
+    // selalu sebelum hubung membuat lagu BERBEDA format terbalik
+    // ("Leaving on a Jet Plane - Peter, Paul and Mary") terbaca
+    // varian hanya dari kata artis bersama. Bila kedua judul
+    // berhubung, varian wajib berbagi kata di KEDUA segmen —
+    // lurus (judul+artis) atau silang (format berlawanan).
+    // Berbagi satu segmen saja = lagu beda artis sama, atau
+    // judul sama artis beda yang kemiripannya memang rendah.
+    fun segments(t: String): Pair<Set<String>, Set<String>>? {
+        val parts = t.split(" - ", limit = 2)
+        if (parts.size < 2) return null
+        return tasteTokens(parts[0]).toSet() to
+            tasteTokens(parts[1]).toSet()
+    }
+    val segA = segments(title)
+    val segB = segments(currentTitle)
+    if (segA != null && segB != null) {
+        val straight = segA.first.intersect(segB.first)
+            .isNotEmpty() &&
+            segA.second.intersect(segB.second).isNotEmpty()
+        val crossed = segA.first.intersect(segB.second)
+            .isNotEmpty() &&
+            segA.second.intersect(segB.first).isNotEmpty()
+        return straight || crossed
+    }
+    // Tanpa hubung di salah satu judul: kata sebelum hubung
+    // judul lain tidak boleh jadi satu-satunya bukti bersama.
+    val artistTokens = tasteTokens(title.substringBefore(" - "))
+        .toSet() + tasteTokens(currentTitle.substringBefore(" - "))
+    return shared.any { it !in artistTokens }
 }
 
 /** Kunci artis: teks sebelum " - " di judul, atau nama channel. */
@@ -378,6 +426,43 @@ private fun rankDecay(rank: Int): Double =
     if (rank < 0) 0.0 else 10.0 / (10.0 + rank)
 
 /**
+ * Kata generik judul: berbagi kata ini BUKAN bukti kedekatan
+ * (hampir semua playlist akustik berbagi "acoustic love songs").
+ * Bukti gerbang keras provisional harus kata bermakna/artis.
+ */
+private val GenericTitleTokens = setOf(
+    "love", "song", "songs", "playlist", "acoustic", "relaxing",
+    "peaceful", "chill", "study", "best", "hour", "hours", "mix",
+    "collection", "hits", "top", "new", "live", "music", "video",
+    "audio", "lyrics", "lirik", "official", "full", "album",
+    "greatest", "popular", "trending", "viral", "cover", "version"
+)
+
+/**
+ * Hukuman ketimpangan durasi MULUS berbasis rasio log, bukan
+ * tebing ambang: lagu 3 menit -> 15 menit kena besar, video
+ * 601 detik -> 19 menit tetap kena sebanding rasionya, dan
+ * durasi sepadan hampir tidak kena. Durasi tak diketahui = 0
+ * di skor (gerbang keras provisional menanganinya terpisah:
+ * tanpa bukti durasi sepadan kandidat ditahan).
+ */
+fun durationMismatchPenalty(
+    currentSec: Long,
+    candidateSec: Long,
+    mode: QueueMode
+): Double {
+    if (currentSec <= 0 || candidateSec <= 0) return 0.0
+    val ratio = maxOf(currentSec, candidateSec).toDouble() /
+        minOf(currentSec, candidateSec).toDouble()
+    val coefficient = when (mode) {
+        QueueMode.CONNECTED -> 4.5
+        QueueMode.MIXED -> 2.5
+        QueueMode.FOR_YOU -> 0.8
+    }
+    return min(coefficient * 3.0, coefficient * ln(ratio))
+}
+
+/**
  * Susun antrean campuran. Murni dan deterministik: input sama =
  * output sama (seri dipecah urutan kolam). Token inti/channel/
  * artis dihitung SEKALI per kandidat; tidak ada Regex berulang
@@ -422,7 +507,9 @@ fun rankQueue(
         val artist: String,
         val variant: Boolean,
         val part: Int?,
-        val baseScore: Double
+        val baseScore: Double,
+        /** Lolos gerbang keras provisional Nyambung. */
+        val hardGatePass: Boolean
     )
 
     // Kemiripan dengan part yang sudah dihitung sekali per
@@ -440,8 +527,10 @@ fun rankQueue(
     val currentChannel = context.current.uploader.trim().lowercase()
     val weights = context.mode.weights
     val session = context.session
+    val provisionalConnected = context.provisional &&
+        context.mode == QueueMode.CONNECTED
 
-    fun scoreOf(candidate: QueueCandidate, core: Set<String>, variant: Boolean): Double {
+    fun scoreOf(candidate: QueueCandidate, core: Set<String>, variant: Boolean): Pair<Double, Boolean> {
         val video = candidate.video
         val channel = video.uploader.trim().lowercase()
         // Kedekatan video sekarang terbesar, tapi varian lagu yang
@@ -496,19 +585,13 @@ fun rankQueue(
                 score -= weights.genreMismatch * 0.6
             }
         }
-        // Durasi timpang: video sekarang pendek (lagu) vs
-        // kandidat sangat panjang = beda format konten, hukum
-        // di Nyambung/Campuran walau judulnya netral.
-        val currentDur = context.current.durationSec
-        if (currentDur in 1..600 && video.durationSec > 1200 &&
-            video.durationSec > currentDur * 3
-        ) {
-            score -= when (context.mode) {
-                QueueMode.CONNECTED -> 10.0
-                QueueMode.MIXED -> 5.0
-                QueueMode.FOR_YOU -> 0.0
-            }
-        }
+        // Durasi timpang: hukuman rasio mulus (lihat
+        // durationMismatchPenalty), bukan tebing ambang yang
+        // bisa dilewati 601 detik / 19 menit / 15 menit.
+        score -= durationMismatchPenalty(
+            context.current.durationSec, video.durationSec,
+            context.mode
+        )
         // Mode Nyambung: kandidat tanpa bukti related dan tanpa
         // kedekatan judul/channel tidak boleh posisi atas hanya
         // karena personal/trending/daftar (provisional sebelum
@@ -542,21 +625,42 @@ fun rankQueue(
         if (video.viewCount > 0) {
             score += min(0.3, ln(1.0 + video.viewCount) * 0.02)
         }
-        return score
+        return score to foreignMarkers.isNotEmpty()
     }
-
-    val currentPart = partNumber(context.current.title)
 
     fun entryOf(candidate: QueueCandidate, order: Int): Entry {
         val core = titleCoreTokens(candidate.video.title)
         val part = partNumber(candidate.video.title)
-        val variant = candidate.video.title.isNotBlank() &&
-            context.current.title.isNotBlank() &&
-            core.isNotEmpty() && currentCore.isNotEmpty() &&
-            !(part != null && currentPart != null &&
-                part != currentPart) &&
-            core.intersect(currentCore).size >= 2 &&
-            coreSimilarity(core, currentCore) >= 0.6
+        val variant = isVariantOf(
+            candidate.video.title, context.current.title
+        )
+        val (score, hasForeignMarker) =
+            scoreOf(candidate, core, variant)
+        // GERBANG KERAS provisional Nyambung (bukan hukuman skor
+        // yang bisa kalah personal/trending): lolos hanya bila
+        // SEMUA terbukti — (a) bukti related ATAU kedekatan
+        // bermakna tinggi (kata generik tidak dihitung, artis/
+        // channel sama + 1 kata bermakna cukup), (b) durasi
+        // diketahui dan sepadan (rasio <= 2,5), (c) tanpa
+        // penanda konteks asing, (d) bukan varian lagu sekarang.
+        val meaningfulShared = core.intersect(currentCore)
+            .count { it !in GenericTitleTokens }
+        val sameChannel = candidate.video.uploader.isNotBlank() &&
+            candidate.video.uploader.trim().lowercase() ==
+            currentChannel
+        val sameArtist = artistKey(candidate.video).isNotBlank() &&
+            artistKey(candidate.video) == artistKey(context.current)
+        val strongEvidence = candidate.relatedRank >= 0 ||
+            meaningfulShared >= 2 ||
+            ((sameChannel || sameArtist) && meaningfulShared >= 1)
+        val currentDur = context.current.durationSec
+        val candidateDur = candidate.video.durationSec
+        val durationComparable = currentDur > 0 &&
+            candidateDur > 0 &&
+            maxOf(currentDur, candidateDur).toDouble() /
+            minOf(currentDur, candidateDur).toDouble() <= 2.5
+        val hardGatePass = strongEvidence && durationComparable &&
+            !hasForeignMarker && !variant
         return Entry(
             video = candidate.video,
             order = order,
@@ -565,7 +669,8 @@ fun rankQueue(
             artist = artistKey(candidate.video),
             variant = variant,
             part = part,
-            baseScore = scoreOf(candidate, core, variant)
+            baseScore = score,
+            hardGatePass = hardGatePass
         )
     }
 
@@ -595,10 +700,21 @@ fun rankQueue(
             (videoIdOf(it.video.url) ?: it.video.url) == key
         }
         if (fromPool != null) {
+            // Provisional Nyambung: teratas beku pun tidak boleh
+            // menyelundupkan kandidat asing ke posisi putar;
+            // yang gagal gerbang tetap di pool dan ditahan.
+            if (provisionalConnected && !fromPool.hardGatePass) {
+                continue
+            }
             pool.remove(fromPool)
             selected.add(fromPool)
         } else {
-            selected.add(entryOf(QueueCandidate(video), -1))
+            val entry = entryOf(QueueCandidate(video), -1)
+            if (provisionalConnected && !entry.hardGatePass) {
+                pool.add(entry)
+            } else {
+                selected.add(entry)
+            }
         }
     }
     val frozenCount = selected.size
@@ -660,12 +776,13 @@ fun rankQueue(
     }
 
     /** Pilih sampai [target] terpilih; kembalikan jumlah yang terambil. */
-    fun fill(target: Int, level: Int): Int {
+    fun fill(target: Int, level: Int, hardGateOnly: Boolean = false): Int {
         var taken = 0
         while (selected.size < target && pool.isNotEmpty()) {
             var best: Entry? = null
             var bestScore = Double.NEGATIVE_INFINITY
             for (entry in pool) {
+                if (hardGateOnly && !entry.hardGatePass) continue
                 if (!eligible(entry, level)) continue
                 val score = adjusted(entry)
                 if (score > bestScore ||
@@ -685,8 +802,33 @@ fun rankQueue(
     }
 
     // Daftar tampil: aturan keras penuh, tidak dilonggarkan.
-    fill(QueueLimits.DISPLAY_SIZE, level = 0)
+    // Provisional Nyambung: HANYA lolos gerbang keras yang
+    // tampil; tidak ada yang lolos = tampil kosong (UI jujur
+    // "menunggu related"), bukan tebakan asing posisi 1.
+    fill(
+        QueueLimits.DISPLAY_SIZE, level = 0,
+        hardGateOnly = provisionalConnected
+    )
     val displayCount = selected.size
+    if (provisionalConnected) {
+        // Sisanya DITAHAN: bukan reserve putar, tidak masuk
+        // playbackOrder, tidak disinkronkan ke service. Urut
+        // skor hanya untuk log/test; related tiba = susun ulang.
+        // Hanya yang GAGAL gerbang yang "ditahan": kandidat
+        // lolos gerbang tapi tidak terpilih (batas channel/
+        // artis/topik) bukan ditahan dan tidak boleh menggelem-
+        // bungkan notice/log heldReserve.
+        val held = pool.filter { !it.hardGatePass }
+            .sortedByDescending { it.baseScore }
+            .take(QueueLimits.RESERVE_SIZE)
+            .map { it.video }
+        return QueueResult(
+            display = selected.map { it.video },
+            reserve = emptyList(),
+            reserveRelaxation = 0,
+            heldReserve = held
+        )
+    }
 
     // Reserve: isi ketat dulu sebanyak yang bisa. Pelonggaran
     // bertingkat HANYA saat terdesak (reserve ketat di bawah
