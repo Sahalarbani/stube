@@ -35,25 +35,26 @@ class ResolverPolicyTest {
     fun tanggaBerurutanDanBerhentiDiBatas() {
         assertEquals(
             ResolverPolicy.Step.FRESH_SAME,
-            ResolverPolicy.nextStep(0, true)
+            ResolverPolicy.nextStep(0)
         )
         assertEquals(
             ResolverPolicy.Step.FRESH_LOWER,
-            ResolverPolicy.nextStep(1, true)
+            ResolverPolicy.nextStep(1)
         )
         assertEquals(
             ResolverPolicy.Step.PROGRESSIVE,
-            ResolverPolicy.nextStep(2, true)
+            ResolverPolicy.nextStep(2)
         )
         assertEquals(
             ResolverPolicy.Step.AUDIO_ONLY,
-            ResolverPolicy.nextStep(3, true)
+            ResolverPolicy.nextStep(3)
         )
         // Anti-loop: jatah habis = null, error final jujur.
-        assertNull(ResolverPolicy.nextStep(4, true))
-        assertNull(ResolverPolicy.nextStep(99, true))
-        // Pause tidak dibangkitkan pemulihan.
-        assertNull(ResolverPolicy.nextStep(0, false))
+        assertNull(ResolverPolicy.nextStep(4))
+        assertNull(ResolverPolicy.nextStep(99))
+        // Pause UI biasa tidak memblokir tangga (v0.10.1):
+        // nextStep tidak menerima playWhenReady; langkah
+        // pertama tetap tersedia walau user pause.
     }
 
     @Test

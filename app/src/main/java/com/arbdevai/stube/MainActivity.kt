@@ -3160,10 +3160,26 @@ fun ExpandedPlayer(
             }
 
             if (state.buffering && state.error == null) {
-                CircularProgressIndicator(
+                Column(
                     modifier = Modifier.align(Alignment.Center),
-                    color = Tokens.Accent
-                )
+                    horizontalAlignment =
+                        Alignment.CenterHorizontally
+                ) {
+                    CircularProgressIndicator(
+                        color = Tokens.Accent
+                    )
+                    // Status pemulihan jujur, bukan spinner
+                    // tanpa kata saat stream diperbaiki.
+                    state.recoveryStatus?.let { status ->
+                        Spacer(Modifier.height(Tokens.SpaceMd))
+                        Text(
+                            status,
+                            color = Color.White,
+                            fontSize = Tokens.TextMeta,
+                            fontWeight = FontWeight.Medium
+                        )
+                    }
+                }
             }
 
             if (showControls || state.error != null || state.ended) {

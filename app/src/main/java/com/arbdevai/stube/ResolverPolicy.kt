@@ -29,15 +29,17 @@ object ResolverPolicy {
         httpStatus == 403 || httpStatus == 404 || httpStatus == 410
 
     /**
-     * Langkah berikutnya atau null bila jatah habis / user tidak
-     * ingin memutar (pause tidak boleh dibangkitkan pemulihan).
+     * Langkah berikutnya atau null bila jatah habis. Pause UI
+     * biasa TIDAK membatalkan/memblokir pemulihan (bukti HP
+     * v0.10.0: pause di tengah tangga = error final
+     * "percobaan ulang dibatalkan" walau jaringan kencang);
+     * prepare hasil pemulihan menghormati playWhenReady,
+     * jadi pause tetap pause, hanya stream-nya diperbaiki.
      * [attemptsSoFar] = langkah tangga yang sudah dicoba untuk
      * video ini sejak terakhir READY/ganti video/retry manual.
      */
-    fun nextStep(attemptsSoFar: Int, playWhenReady: Boolean): Step? {
-        if (!playWhenReady) return null
-        return Step.entries.getOrNull(attemptsSoFar)
-    }
+    fun nextStep(attemptsSoFar: Int): Step? =
+        Step.entries.getOrNull(attemptsSoFar)
 
     /**
      * Pilih kualitas untuk satu langkah dari hasil re-resolve segar.

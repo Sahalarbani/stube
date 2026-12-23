@@ -41,6 +41,10 @@ object MediaItems {
     // sedang retry, ada/tidak next/prev antrean service).
     const val EXTRA_SESSION_ERROR = "stube_session_error"
     const val EXTRA_SESSION_RETRYING = "stube_session_retrying"
+    // Status pemulihan yang sedang jalan ("Memulihkan stream…
+    // langkah 2/4") agar UI jujur, bukan spinner tanpa kata.
+    const val EXTRA_SESSION_RECOVERY_STATUS =
+        "stube_session_recovery_status"
     const val EXTRA_SESSION_HAS_NEXT = "stube_session_has_next"
     const val EXTRA_SESSION_HAS_PREVIOUS = "stube_session_has_previous"
     // Tinggi video AKTUAL yang sedang diputar (DASH adaptif

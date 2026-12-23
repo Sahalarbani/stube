@@ -792,3 +792,48 @@
   autoCapForResolve untuk UI/setAutoQuality/transisi
   antrean (cap resolve dibatasi cap sesi meluruh, kembali
   Auto tidak melampaui bukti jaringan).
+
+- v0.10.1 PAUSE TIDAK MEMBATALKAN PEMULIHAN (lokal, belum
+  push; paket review roxmax wajib sebelum push:
+  ~/workspace/stube/review/stube-v0101-pause-recovery.txt).
+  Bukti HP v0.10.0 19:54 WIB: error final "Pemutaran gagal,
+  percobaan ulang dibatalkan" 0:00/0:00 walau user bilang
+  internet kencang; akar dari code: onPlayWhenReadyChanged
+  pause membatalkan retry/recoveryJob + finalError, dan
+  ResolverPolicy.nextStep/shouldRetryError/
+  shouldFallbackFromDash semuanya digerbang playWhenReady.
+  Sekarang pause UI biasa tidak membatalkan/memblokir
+  pemulihan sama sekali (tiga keputusan murni tidak lagi
+  menerima playWhenReady); prepare hasil pemulihan
+  menghormati playWhenReady=false (buffer termuat, tidak
+  memutar sendiri); pembatal hanya stop/next/ganti video.
+  onPlayWhenReadyChanged selalu log STubePlayback
+  playWhenReady+reason mentah+nama (USER_REQUEST/
+  AUDIO_FOCUS_LOSS/AUDIO_BECOMING_NOISY/REMOTE/
+  END_OF_MEDIA_ITEM/SUPPRESSED_TOO_LONG/UNKNOWN)+state+
+  retryPending+recoveryActive. Coba lagi saat pemulihan
+  item sama jalan diabaikan di service (QueuePlayer.prepare
+  via PlaybackPolicy.manualRetryAction) dan UI
+  (PlayerController.retry): tangga tidak direset, prepare
+  tidak diulang; item baru UI tetap PREPARE. Status
+  pemulihan jelas: recoveryStatus service -> session extras
+  EXTRA_SESSION_RECOVERY_STATUS -> PlayerUiState ->
+  teks di bawah spinner ("Memulihkan stream… langkah
+  n/4" / "Jaringan terganggu, mencoba lagi… (n/3)"),
+  dibersihkan READY/error final/stop/item baru. Test baru
+  cobaLagiSaatPemulihanJalanTidakResetTangga +
+  namaAlasanPlayWhenReadyUntukLog, test lama pause
+  dibalik. Belum jalan lokal, branch CI sesudah vonis
+  roxmax. Phone-proof BELUM.
+  Latch roxmax: return dini startRecovery (generation/
+  stopping/URL basi, exception basi, CancellationException)
+  membersihkan retryPending+recoveryStatus+publish lewat
+  clearRecoveryLatchIfOwner, hanya bila generasi masih
+  pemilik (shouldClearRecoveryLatch + test; generasi lama
+  tidak menghapus latch pemulihan baru). Audit grep return
+  startRecovery: entry null sebelum latch, basi dibersihkan,
+  sukses diterapkan latch sengaja sampai READY/error,
+  tangga habis/exception membersihkan. Item baru UI juga
+  kini membersihkan retryPending (dulu hanya status).
+  Dua call site shouldFallbackFromDash/shouldRetryError
+  yang masih membawa playWhenReady lama diperbaiki.
