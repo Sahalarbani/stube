@@ -704,3 +704,24 @@
   daftar lama tidak diganti skeleton saat refresh, refresh
   pencarian memakai submittedQuery tersimpan bukan query
   yang sedang diketik.
+
+- v0.9.8 DASH TAHAP 1 LOKAL belum push (vonis roxmax layak
+  bertahap): metadata adaptif hasil resolve disimpan di
+  ResolvedVideo.adaptive, perilaku putar TIDAK berubah.
+  Log STubeDash eligible (codec/container/fps/tinggi/bitrate
+  audio) atau alasan tolak nyata tiap resolve. Builder MPD
+  murni DashManifest.kt unit-testable: multi video+audio
+  SegmentBase (indexRange + Initialization range), satu
+  codec/container/fps (AVC/MP4 didahulukan, VP9/WebM
+  cadangan, AV01 ditolak, fps<=30, tinggi<=1080 demi Helio
+  G35), metadata tidak lengkap ditolak, manifest tidak
+  di-cache (URL kedaluwarsa, dibuat segar dari metadata).
+  VOD saja: live/post-live/OTF (xtags/manifestUrl) ditolak,
+  jalur kini. API exact NewPipeExtractor v0.27.2 diverifikasi
+  dari artefak JitPack sebelum code (Stream/ItagItem fields).
+  Keputusan manual roxmax: pilihan manual = MAKSIMUM bukan
+  kunci; manual 720 adaptif sampai 720 boleh turun bawah,
+  label kualitas AKTUAL. Builder menerima maxHeight, tahap
+  berikut menghubungkan player + label aktual. Test
+  DashManifestTest belum jalan lokal, branch CI sesudah
+  vonis roxmax. Phone-proof BELUM.
