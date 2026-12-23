@@ -1,5 +1,9 @@
 <?xml version="1.0" encoding="utf-8"?>
+<!-- Ikon dari gambar logo MILIK USER apa adanya (design/logo-user-master-1024.png).
+     Foreground PNG = tile user diskala 72% di tengah canvas 108dp agar teks
+     STube dan swoosh pojok tidak terpotong mask launcher. Jangan redesain. -->
 <adaptive-icon xmlns:android="http://schemas.android.com/apk/res/android">
     <background android:drawable="@drawable/ic_launcher_background" />
-    <foreground android:drawable="@drawable/ic_launcher_foreground" />
+    <foreground android:drawable="@mipmap/ic_launcher_foreground" />
+    <monochrome android:drawable="@mipmap/ic_launcher_monochrome" />
 </adaptive-icon>

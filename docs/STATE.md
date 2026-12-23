@@ -24,3 +24,12 @@
   durasi diketahui, scrub lokal seek sekali saat jari dilepas.
 - Asset rilis tetap STube-v<versi>.apk (updater prefix "STube-"),
   jangan diganti.
+- v0.2.1 (2026-12-23): ikon launcher diganti memakai GAMBAR LOGO
+  MILIK USER apa adanya (master design/logo-user-master-1024.png,
+  crop border hitam luar saja, isi tidak diubah — jangan redesain,
+  jangan buang teks STube, jangan gambar ulang versi sendiri).
+  Legacy semua density downscale dari master, round = mask lingkaran,
+  adaptive foreground PNG tile diskala 72% di tengah canvas 108dp
+  (teks + swoosh utuh di mask circle/squircle, terverifikasi contact
+  sheet), background hitam pekat, monochrome siluet threshold dari
+  master (negative space slot glyph terjaga).
