@@ -142,3 +142,11 @@ object FeedCache {
 
 private fun JSONObject.nullableString(key: String): String? =
     if (isNull(key)) null else optString(key).ifBlank { null }
+
+/**
+ * Pull-to-refresh mempertahankan sumber yang sedang tampil:
+ * hasil pencarian di-refresh sebagai pencarian yang sama,
+ * bukan lompat ke kategori Beranda. Null = refresh kategori.
+ */
+fun refreshSearchQuery(isSearch: Boolean, query: String): String? =
+    query.trim().takeIf { isSearch && it.isNotEmpty() }

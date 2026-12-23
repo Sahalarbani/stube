@@ -676,3 +676,31 @@
   tingkat per akumulasi; belum terbukti HP. Asumsi tidak
   diminta: peluruhan 3 menit/tingkat, jendela 60 dtk.
   Phone-proof BELUM.
+- v0.9.7 LOKAL belum push (temuan HP user 2026-12-23 19:00):
+  feed tidak bisa refresh + hasil pencarian harus scroll ke
+  atas dulu baru muncul semuanya. Akar bug pencarian dari
+  code: satu homeListState dipakai bersama semua daftar,
+  posisi scroll daftar sebelumnya dipertahankan saat videos
+  diganti hasil pencarian, jadi hasil tampil mulai tengah/
+  bawah. Perbaikan: homeListEpoch, pencarian/kategori baru
+  memakai LazyListState baru mulai atas; pull-to-refresh
+  tidak mengganti epoch (posisi tidak direnggut), hasil
+  parsial/cache dalam muatan sama tidak mereset scroll.
+  Pull-to-refresh Material3 PullToRefreshBox di Beranda
+  (tarik ke bawah di paling atas seperti YouTube, refresh
+  sumber tampil: pencarian tetap pencarian sama, kategori
+  tetap kategori; daftar lama tetap terlihat, indikator
+  refreshing berhenti saat muatan selesai/gagal) dan Riwayat
+  lokal (refreshHistory callback). Saran/Profil WebView tidak
+  diberi gesture ini: scroll milik halaman web, re-tap tab
+  sudah reload. Asumsi tidak diminta: indikator bawaan
+  Material3, Riwayat ikut pull-to-refresh, tab web tidak.
+  Test refreshSearchQuery ditambah, belum jalan lokal,
+  branch CI sesudah vonis roxmax. Phone-proof BELUM.
+  Syarat roxmax diterapkan: semua cabang refreshFeed
+  meneruskan pullRefresh=true ke load (kategori/personal/
+  trending/pencarian), indikator berhenti (feedRefreshing
+  diset dari pullRefresh tiap load + dimatikan saat selesai),
+  daftar lama tidak diganti skeleton saat refresh, refresh
+  pencarian memakai submittedQuery tersimpan bukan query
+  yang sedang diketik.

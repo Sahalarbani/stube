@@ -4,6 +4,7 @@ import kotlinx.coroutines.async
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.runBlocking
 import org.junit.Assert.assertEquals
+import org.junit.Assert.assertNull
 import org.junit.Assert.assertTrue
 import org.junit.Test
 
@@ -58,5 +59,12 @@ class DiversifyPerfTest {
         val elapsed = System.currentTimeMillis() - startedAt
         org.junit.Assert.assertTrue(queue.size <= 40)
         org.junit.Assert.assertTrue("diversify ${elapsed}ms", elapsed < 2_000)
+    }
+
+    @Test
+    fun `refresh hasil pencarian tetap pencarian sama`() {
+        assertEquals("dj funkot", refreshSearchQuery(true, " dj funkot "))
+        assertNull(refreshSearchQuery(false, "dj funkot"))
+        assertNull(refreshSearchQuery(true, "  "))
     }
 }

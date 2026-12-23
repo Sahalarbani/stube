@@ -44,6 +44,7 @@ import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.layout.wrapContentWidth
 import androidx.compose.foundation.layout.offset
 import androidx.compose.foundation.lazy.LazyColumn
+import androidx.compose.foundation.lazy.LazyListState
 import androidx.compose.foundation.lazy.rememberLazyListState
 import androidx.compose.foundation.lazy.LazyRow
 import androidx.compose.foundation.lazy.items
@@ -64,6 +65,7 @@ import androidx.compose.material3.IconButton
 import androidx.compose.material3.ExperimentalMaterial3Api
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.ModalBottomSheet
+import androidx.compose.material3.pulltorefresh.PullToRefreshBox
 import androidx.compose.material3.rememberModalBottomSheetState
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
@@ -292,6 +294,7 @@ private val Categories = listOf(
     Category("Komedi", "komedi indonesia")
 )
 
+@OptIn(ExperimentalMaterial3Api::class)
 @Composable
 fun STubeApp() {
     val context = LocalContext.current
@@ -299,6 +302,9 @@ fun STubeApp() {
     val playerState by PlayerController.state.collectAsState()
 
     var query by remember { mutableStateOf("") }
+    // Query yang benar-benar disubmit: refresh hasil pencarian
+    // memakai ini, bukan teks yang sedang diketik ulang.
+    var submittedQuery by remember { mutableStateOf("") }
     // Pencarian halaman sendiri (koreksi HP 17:02): riwayat/saran
     // tidak lagi panel melayang menimpa Beranda.
     var searchOpen by remember { mutableStateOf(false) }
@@ -397,7 +403,17 @@ fun STubeApp() {
     var webOpened by remember { mutableStateOf(false) }
     var lastWebTab by remember { mutableStateOf(AppTab.SARAN) }
     var webReloadSignal by remember { mutableStateOf(0) }
-    val homeListState = rememberLazyListState()
+    // Epoch daftar: pencarian/kategori baru = LazyListState
+    // BARU mulai dari atas. State lama yang dipakai bersama
+    // mempertahankan posisi scroll daftar sebelumnya, sehingga
+    // hasil pencarian tampil di tengah/bawah dan user harus
+    // scroll ke atas dulu baru melihat semuanya (bug HP
+    // 2026-12-23 19:00). Refresh tidak mengganti epoch:
+    // posisi user tidak direnggut.
+    var homeListEpoch by remember { mutableStateOf(0) }
+    val homeListState = remember(homeListEpoch) { LazyListState() }
+    var feedRefreshing by remember { mutableStateOf(false) }
+    var historyRefreshing by remember { mutableStateOf(false) }
     val imeBottom = WindowInsets.ime.getBottom(LocalDensity.current)
     val showNavbar = !fullscreen && imeBottom == 0
 
@@ -409,9 +425,11 @@ fun STubeApp() {
     // tapi juga tidak menukar menunggu jadi error cepat.
     fun load(
         cacheKey: String = "personal",
+        pullRefresh: Boolean = false,
         block: suspend ((List<VideoItem>) -> Unit) -> List<VideoItem>
     ) {
         error = null
+        feedRefreshing = pullRefresh
         val generation = ++loadGeneration
         loadJob?.cancel()
         val cached = FeedCache.load(context, cacheKey)
@@ -419,6 +437,10 @@ fun STubeApp() {
             videos = cached
             loading = false
             feedNotice = "Memuat ulang… menampilkan daftar terakhir."
+        } else if (pullRefresh && videos.isNotEmpty()) {
+            // Refresh: daftar lama tetap tampil, tanpa skeleton.
+            loading = false
+            feedNotice = "Memuat ulang…"
         } else {
             loading = true
             feedNotice = null
@@ -466,6 +488,7 @@ fun STubeApp() {
             }
             ticker.cancel()
             if (generation != loadGeneration) return@launch
+            feedRefreshing = false
             when {
                 !result.isNullOrEmpty() -> {
                     videos = result
@@ -496,14 +519,49 @@ fun STubeApp() {
         }
     }
 
-    fun refreshHistory() {
+    fun refreshHistory(onDone: () -> Unit = {}) {
         scope.launch(Dispatchers.IO) {
             val records = LocalDb.history(30)
-            withContext(Dispatchers.Main) { historyRecords = records }
+            withContext(Dispatchers.Main) {
+                historyRecords = records
+                onDone()
+            }
+        }
+    }
+
+    // Pull-to-refresh Beranda: muat ulang sumber yang sedang
+    // tampil (hasil pencarian tetap pencarian, bukan lompat
+    // ke kategori), daftar lama tetap terlihat selama memuat.
+    fun refreshFeed() {
+        if (feedRefreshing) return
+        val q = refreshSearchQuery(
+            listSource == PlaySource.SEARCH, submittedQuery
+        )
+        if (q != null) {
+            load("search:$q", pullRefresh = true) {
+                ExtractorRepo.search(q)
+            }
+        } else {
+            val item = category
+            listSource = PlaySource.MANUAL
+            when {
+                item.personal -> load(
+                    "personal", pullRefresh = true
+                ) { onPartial ->
+                    PersonalFeedRepo.load(sessionId, onPartial)
+                }
+                item.query == null -> load(
+                    "trending", pullRefresh = true
+                ) { ExtractorRepo.trending() }
+                else -> load(
+                    "category:${item.label}", pullRefresh = true
+                ) { ExtractorRepo.search(item.query) }
+            }
         }
     }
 
     fun loadCategory(item: Category) {
+        homeListEpoch++
         listSource = PlaySource.MANUAL
         val q = item.query
         when {
@@ -953,10 +1011,12 @@ fun STubeApp() {
         if (q.isBlank()) return
         searchOpen = false
         query = q
+        submittedQuery = q
         suggestions = emptyList()
         searchHistory = SearchHistoryStore.add(context, q)
         scope.launch(Dispatchers.IO) { LocalDb.recordSearch(q) }
         focusManager.clearFocus()
+        homeListEpoch++
         listSource = PlaySource.SEARCH
         tab = AppTab.BERANDA
         category = Categories.first()
@@ -1463,31 +1523,65 @@ fun STubeApp() {
                         .fillMaxSize()
                         .background(Tokens.BackgroundBrush)
                 ) {
+                // Pull-to-refresh seperti YouTube: tarik ke
+                // bawah saat daftar di paling atas (temuan HP
+                // 2026-12-23 19:00 feed tidak bisa refresh).
+                PullToRefreshBox(
+                    isRefreshing = feedRefreshing,
+                    onRefresh = { refreshFeed() },
+                    modifier = Modifier.fillMaxSize()
+                ) {
                 when {
                     loading -> SkeletonList(loadingElapsedSec)
-                    error != null -> Column(
-                        modifier = Modifier
-                            .align(Alignment.Center)
-                            .padding(Tokens.SpaceLg),
-                        horizontalAlignment = Alignment.CenterHorizontally
+                    // Error/kosong tetap LazyColumn agar
+                    // pull-to-refresh bekerja juga di keadaan ini,
+                    // bukan hanya daftar berisi.
+                    error != null -> LazyColumn(
+                        modifier = Modifier.fillMaxSize()
                     ) {
-                        Text(
-                            error ?: "",
-                            color = Tokens.TextPrimary,
-                            fontSize = Tokens.TextBody
-                        )
-                        TextButton(onClick = {
-                            loadCategory(category)
-                        }) {
-                            Text("Coba lagi", color = Tokens.Accent)
+                        item {
+                            Column(
+                                modifier = Modifier
+                                    .fillParentMaxSize()
+                                    .padding(Tokens.SpaceLg),
+                                verticalArrangement =
+                                    Arrangement.Center,
+                                horizontalAlignment =
+                                    Alignment.CenterHorizontally
+                            ) {
+                                Text(
+                                    error ?: "",
+                                    color = Tokens.TextPrimary,
+                                    fontSize = Tokens.TextBody
+                                )
+                                TextButton(onClick = {
+                                    refreshFeed()
+                                }) {
+                                    Text(
+                                        "Coba lagi",
+                                        color = Tokens.Accent
+                                    )
+                                }
+                            }
                         }
                     }
-                    videos.isEmpty() -> Text(
-                        "Tidak ada video ditemukan",
-                        color = Tokens.TextSecondary,
-                        fontSize = Tokens.TextBody,
-                        modifier = Modifier.align(Alignment.Center)
-                    )
+                    videos.isEmpty() -> LazyColumn(
+                        modifier = Modifier.fillMaxSize()
+                    ) {
+                        item {
+                            Box(
+                                modifier =
+                                    Modifier.fillParentMaxSize(),
+                                contentAlignment = Alignment.Center
+                            ) {
+                                Text(
+                                    "Tidak ada video ditemukan",
+                                    color = Tokens.TextSecondary,
+                                    fontSize = Tokens.TextBody
+                                )
+                            }
+                        }
+                    }
                     else -> LazyColumn(
                         state = homeListState,
                         modifier = Modifier.fillMaxSize(),
@@ -1562,12 +1656,23 @@ fun STubeApp() {
                 }
                 }
                 }
+                }
                 if (tab == AppTab.RIWAYAT && !searchOpen) {
                 Box(
                     modifier = Modifier
                         .fillMaxSize()
                         .background(Tokens.BackgroundBrush)
                 ) {
+                    PullToRefreshBox(
+                        isRefreshing = historyRefreshing,
+                        onRefresh = {
+                            historyRefreshing = true
+                            refreshHistory {
+                                historyRefreshing = false
+                            }
+                        },
+                        modifier = Modifier.fillMaxSize()
+                    ) {
                     HistoryPage(
                         records = historyRecords,
                         onOpen = { record ->
@@ -1590,6 +1695,7 @@ fun STubeApp() {
                             }
                         }
                     )
+                    }
                 }
                 }
                 if (tab == AppTab.PROFIL && !searchOpen) {
@@ -2274,9 +2380,13 @@ fun HistoryPage(
     onClearAll: () -> Unit
 ) {
     if (records.isEmpty()) {
+        // LazyColumn agar pull-to-refresh Riwayat bekerja
+        // juga saat kosong.
+        LazyColumn(modifier = Modifier.fillMaxSize()) {
+            item {
         Column(
             modifier = Modifier
-                .fillMaxSize()
+                .fillParentMaxSize()
                 .padding(Tokens.SpaceLg),
             verticalArrangement = Arrangement.Center,
             horizontalAlignment = Alignment.CenterHorizontally
@@ -2294,6 +2404,8 @@ fun HistoryPage(
                 color = Tokens.TextSecondary,
                 fontSize = Tokens.TextBody
             )
+        }
+            }
         }
         return
     }
