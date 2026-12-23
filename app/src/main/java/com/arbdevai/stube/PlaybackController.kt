@@ -41,6 +41,7 @@ data class PlayerUiState(
     val viewCount: Long = 0,
     val isLive: Boolean = false,
     val uploaderAvatar: String? = null,
+    val uploaderUrl: String? = null,
     val ended: Boolean = false,
     val playbackSpeed: Float = 1f,
     // Kebenaran antrean dari service (session extras), bukan
@@ -237,6 +238,7 @@ object PlayerController {
                 isLive = entry.isLive ||
                     current.isCurrentMediaItemLive,
                 uploaderAvatar = entry.uploaderAvatar,
+                uploaderUrl = entry.uploaderUrl,
                 ended = false
             )
             Log.i(
@@ -538,6 +540,7 @@ object PlayerController {
             isLive = entry.isLive ||
                 connected.isCurrentMediaItemLive,
             uploaderAvatar = entry.uploaderAvatar,
+            uploaderUrl = entry.uploaderUrl,
             ended = connected.playbackState == Player.STATE_ENDED,
             playbackSpeed = connected.playbackParameters.speed,
             hasNext = _state.value.hasNext,
@@ -596,6 +599,7 @@ object PlayerController {
             viewCount = video.viewCount,
             isLive = video.isLive,
             uploaderAvatar = video.uploaderAvatar,
+            uploaderUrl = video.uploaderUrl,
             playbackSpeed = _state.value.playbackSpeed,
             hasNext = _state.value.hasNext,
             hasPrevious = _state.value.hasPrevious,

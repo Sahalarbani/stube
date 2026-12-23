@@ -84,6 +84,10 @@ object Tokens {
     val SeekThumbSize = 12.dp
     val SeekTrackHeight = 3.dp
     val SwipeDownThreshold = 72.dp
+    // Halaman channel B: banner kecil + avatar besar tumpang.
+    val ChannelBannerHeight = 104.dp
+    val ChannelAvatarSize = 84.dp
+    val PlaylistThumbWidth = 132.dp
 
     // Teks: maks 6 level
     val TextLogo = 22.sp

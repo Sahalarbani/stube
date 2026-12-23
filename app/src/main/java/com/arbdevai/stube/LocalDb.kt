@@ -53,7 +53,10 @@ data class WatchRecord(
     val replayCount: Int = 0,
     val lastSkipSec: Long = -1,
     val lastHour: Int = -1,
-    val lastSessionId: String = ""
+    val lastSessionId: String = "",
+    // Alamat channel (v3); null di riwayat lama.
+    val uploaderUrl: String? = null,
+    val uploaderAvatar: String? = null
 ) {
     /** 0..1 porsi durasi yang sudah ditonton pada posisi terakhir. */
     val progressFraction: Float
@@ -127,7 +130,7 @@ fun videoIdOf(url: String): String? {
 
 object LocalDb {
     private const val DB_NAME = "stube.db"
-    private const val DB_VERSION = 2
+    private const val DB_VERSION = 3
     private const val TAG = "STubeDb"
     private const val MAX_HISTORY = 500
     private const val MAX_SEARCHES = 200
@@ -147,6 +150,7 @@ object LocalDb {
                         override fun onCreate(db: SQLiteDatabase) {
                             createV1Tables(db)
                             migrateToV2(db)
+                            migrateToV3(db)
                         }
 
                         override fun onUpgrade(
@@ -158,6 +162,7 @@ object LocalDb {
                             // bukan sampah. v1 -> v2 hanya menambah
                             // kolom sinyal + tabel baru.
                             if (oldVersion < 2) migrateToV2(db)
+                            if (oldVersion < 3) migrateToV3(db)
                         }
                     }
                 }
@@ -265,6 +270,35 @@ object LocalDb {
         )
     }
 
+    /**
+     * v3 halaman channel: alamat+avatar channel di riwayat
+     * (nullable, riwayat lama tetap hidup) + tabel Ikuti lokal.
+     * Ikuti lokal BUKAN subscribe akun YouTube; hanya tersimpan
+     * di HP ini (label UI wajib jujur soal itu).
+     */
+    private fun migrateToV3(db: SQLiteDatabase) {
+        for (column in listOf(
+            "uploader_url TEXT",
+            "uploader_avatar TEXT"
+        )) {
+            try {
+                db.execSQL("ALTER TABLE watch_history ADD COLUMN $column")
+            } catch (e: Exception) {
+                Log.w(TAG, "migrasi v3 dilewati: ${e.message}")
+            }
+        }
+        db.execSQL(
+            """
+            CREATE TABLE IF NOT EXISTS followed_channels (
+                channel_url TEXT PRIMARY KEY,
+                name TEXT NOT NULL DEFAULT '',
+                avatar TEXT,
+                followed_at INTEGER NOT NULL DEFAULT 0
+            )
+            """.trimIndent()
+        )
+    }
+
     private fun db(): SQLiteDatabase? = try {
         helper?.writableDatabase
     } catch (e: Exception) {
@@ -324,7 +358,9 @@ object LocalDb {
             } else {
                 -1
             },
-            lastSessionId = str("last_session_id")
+            lastSessionId = str("last_session_id"),
+            uploaderUrl = str("uploader_url").ifBlank { null },
+            uploaderAvatar = str("uploader_avatar").ifBlank { null }
         )
     }
 
@@ -364,6 +400,8 @@ object LocalDb {
             put("last_skip_sec", record.lastSkipSec)
             put("last_hour", record.lastHour)
             put("last_session_id", record.lastSessionId)
+            put("uploader_url", record.uploaderUrl)
+            put("uploader_avatar", record.uploaderAvatar)
         }
         db.insertWithOnConflict(
             "watch_history", null, values, SQLiteDatabase.CONFLICT_REPLACE
@@ -463,7 +501,10 @@ object LocalDb {
                     lastSkipSec = old?.lastSkipSec ?: -1,
                     lastHour = Calendar.getInstance()
                         .get(Calendar.HOUR_OF_DAY),
-                    lastSessionId = sessionId
+                    lastSessionId = sessionId,
+                    uploaderUrl = video.uploaderUrl ?: old?.uploaderUrl,
+                    uploaderAvatar = video.uploaderAvatar
+                        ?: old?.uploaderAvatar
                 )
             )
             trimHistory(database)
@@ -834,6 +875,57 @@ object LocalDb {
             database.delete("not_interested", null, null)
         } catch (e: Exception) {
             Log.w(TAG, "clearHistory gagal: ${e.message}")
+        }
+    }
+
+    /** Ikuti lokal: channel ini diikuti di HP ini? */
+    fun isFollowed(channelUrl: String): Boolean {
+        val database = db() ?: return false
+        return try {
+            database.query(
+                "followed_channels", arrayOf("channel_url"),
+                "channel_url = ?", arrayOf(channelUrl),
+                null, null, null
+            ).use { it.moveToFirst() }
+        } catch (e: Exception) {
+            Log.w(TAG, "isFollowed gagal: ${e.message}")
+            false
+        }
+    }
+
+    /** Toggle Ikuti lokal; mengembalikan keadaan sesudahnya. */
+    fun toggleFollow(
+        channelUrl: String,
+        name: String,
+        avatar: String?
+    ): Boolean {
+        val database = db() ?: return false
+        return try {
+            if (isFollowed(channelUrl)) {
+                database.delete(
+                    "followed_channels", "channel_url = ?",
+                    arrayOf(channelUrl)
+                )
+                false
+            } else {
+                val values = ContentValues().apply {
+                    put("channel_url", channelUrl)
+                    put("name", name)
+                    put("avatar", avatar)
+                    put(
+                        "followed_at",
+                        System.currentTimeMillis()
+                    )
+                }
+                database.insertWithOnConflict(
+                    "followed_channels", null, values,
+                    SQLiteDatabase.CONFLICT_REPLACE
+                )
+                true
+            }
+        } catch (e: Exception) {
+            Log.w(TAG, "toggleFollow gagal: ${e.message}")
+            isFollowed(channelUrl)
         }
     }
 

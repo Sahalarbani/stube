@@ -14,7 +14,8 @@ data class QueueEntry(
     val durationSec: Long,
     val viewCount: Long,
     val isLive: Boolean = false,
-    val uploaderAvatar: String? = null
+    val uploaderAvatar: String? = null,
+    val uploaderUrl: String? = null
 ) {
     fun toVideoItem(): VideoItem = VideoItem(
         url = url,
@@ -24,7 +25,8 @@ data class QueueEntry(
         viewCount = viewCount,
         thumbnail = thumbnail,
         isLive = isLive,
-        uploaderAvatar = uploaderAvatar
+        uploaderAvatar = uploaderAvatar,
+        uploaderUrl = uploaderUrl
     )
 
     companion object {
@@ -36,7 +38,8 @@ data class QueueEntry(
             durationSec = item.durationSec,
             viewCount = item.viewCount,
             isLive = item.isLive,
-            uploaderAvatar = item.uploaderAvatar
+            uploaderAvatar = item.uploaderAvatar,
+            uploaderUrl = item.uploaderUrl
         )
     }
 }

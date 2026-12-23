@@ -22,6 +22,7 @@ object MediaItems {
     const val EXTRA_PAGE_URL = "stube_page_url"
     const val EXTRA_THUMBNAIL = "stube_thumbnail"
     const val EXTRA_UPLOADER_AVATAR = "stube_uploader_avatar"
+    const val EXTRA_UPLOADER_URL = "stube_uploader_url"
     const val EXTRA_IS_LIVE = "stube_is_live"
     const val EXTRA_VIEW_COUNT = "stube_view_count"
     const val EXTRA_EXTRACTION_MS = "stube_extraction_ms"
@@ -80,6 +81,9 @@ object MediaItems {
             video.thumbnail?.let { putString(EXTRA_THUMBNAIL, it) }
             video.uploaderAvatar?.let {
                 putString(EXTRA_UPLOADER_AVATAR, it)
+            }
+            video.uploaderUrl?.let {
+                putString(EXTRA_UPLOADER_URL, it)
             }
             putBoolean(EXTRA_IS_LIVE, video.isLive)
             putLong(EXTRA_VIEW_COUNT, video.viewCount)
@@ -146,7 +150,8 @@ object MediaItems {
             durationSec = extras?.getLong(EXTRA_DURATION_SEC) ?: 0,
             viewCount = extras?.getLong(EXTRA_VIEW_COUNT) ?: 0,
             isLive = extras?.getBoolean(EXTRA_IS_LIVE) == true,
-            uploaderAvatar = extras?.getString(EXTRA_UPLOADER_AVATAR)
+            uploaderAvatar = extras?.getString(EXTRA_UPLOADER_AVATAR),
+            uploaderUrl = extras?.getString(EXTRA_UPLOADER_URL)
         )
     }
 
@@ -171,6 +176,7 @@ object MediaItems {
                     putString("c", entry.uploader)
                     entry.thumbnail?.let { putString("th", it) }
                     entry.uploaderAvatar?.let { putString("av", it) }
+                    entry.uploaderUrl?.let { putString("cu", it) }
                     putLong("d", entry.durationSec)
                     putLong("v", entry.viewCount)
                     putBoolean("l", entry.isLive)
@@ -204,7 +210,8 @@ object MediaItems {
                 durationSec = entry.getLong("d"),
                 viewCount = entry.getLong("v"),
                 isLive = entry.getBoolean("l"),
-                uploaderAvatar = entry.getString("av")
+                uploaderAvatar = entry.getString("av"),
+                uploaderUrl = entry.getString("cu")
             )
         }
         return QueueSync(

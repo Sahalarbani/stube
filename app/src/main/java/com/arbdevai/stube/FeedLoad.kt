@@ -89,6 +89,10 @@ object FeedCache {
                             video.uploaderAvatar ?: JSONObject.NULL
                         )
                         .put("reason", video.reason ?: JSONObject.NULL)
+                        .put(
+                            "uploaderUrl",
+                            video.uploaderUrl ?: JSONObject.NULL
+                        )
                 )
             }
             context.getSharedPreferences(PREFS, Context.MODE_PRIVATE)
@@ -132,7 +136,9 @@ object FeedCache {
                             isLive = item.optBoolean("isLive"),
                             uploaderAvatar =
                                 item.nullableString("uploaderAvatar"),
-                            reason = item.nullableString("reason")
+                            reason = item.nullableString("reason"),
+                            uploaderUrl =
+                                item.nullableString("uploaderUrl")
                         )
                     )
                 }
