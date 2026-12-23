@@ -1,37 +1,55 @@
 package com.arbdevai.stube
 
+import androidx.media3.common.PlaybackException
+
 /**
  * Logika murni keputusan playback (tanpa Android/player) agar bisa
- * di-unit-test di JVM. Dipakai PlaybackService + PlayerController.
+ * di-unit-test di JVM. Hanya dua tanggung jawab: klasifikasi retry
+ * error dan stop saat task dihapus. Parse custom command lama
+ * (next/prev/stop/retry) dihapus: itu duplikasi perintah standar
+ * Player (seekToNext/seekToPrevious/stop/prepare), lihat
+ * PlaybackService.
  */
 object PlaybackPolicy {
     const val MAX_ERROR_RETRIES = 3
 
-    // Aksi custom command sesi media (tombol notifikasi/panel).
-    const val ACTION_NEXT = "com.arbdevai.stube.action.NEXT"
-    const val ACTION_PREVIOUS = "com.arbdevai.stube.action.PREVIOUS"
-    const val ACTION_STOP = "com.arbdevai.stube.action.STOP"
-    // Internal UI -> service: coba lagi manual, jatah retry direset.
-    const val ACTION_RETRY = "com.arbdevai.stube.action.RETRY"
-
-    enum class SessionAction { NEXT, PREVIOUS, STOP, RETRY, UNKNOWN }
-
-    fun parseSessionAction(customAction: String?): SessionAction =
-        when (customAction) {
-            ACTION_NEXT -> SessionAction.NEXT
-            ACTION_PREVIOUS -> SessionAction.PREVIOUS
-            ACTION_STOP -> SessionAction.STOP
-            ACTION_RETRY -> SessionAction.RETRY
-            else -> SessionAction.UNKNOWN
+    /**
+     * Error yang layak dicoba lagi TANPA re-resolve: gangguan
+     * jaringan sesaat. URL stream kedaluwarsa/ditolak (HTTP
+     * 403/404/410, ERROR_CODE_IO_BAD_HTTP_STATUS) TIDAK diulang
+     * dengan URL yang sama — mengulang hanya membakar data dan
+     * baterai; pemulihan yang benar adalah re-resolve (Bagian 3
+     * resolver anti-403), sampai itu ada error tampil jujur.
+     * HTTP 408/429/5xx adalah transient sisi server, boleh retry.
+     */
+    fun isTransientError(errorCode: Int, httpStatus: Int?): Boolean =
+        when (errorCode) {
+            PlaybackException.ERROR_CODE_IO_NETWORK_CONNECTION_FAILED,
+            PlaybackException.ERROR_CODE_IO_NETWORK_CONNECTION_TIMEOUT,
+            PlaybackException.ERROR_CODE_TIMEOUT,
+            PlaybackException.ERROR_CODE_IO_UNSPECIFIED -> true
+            PlaybackException.ERROR_CODE_IO_BAD_HTTP_STATUS ->
+                httpStatus == 408 || httpStatus == 429 ||
+                    (httpStatus != null && httpStatus in 500..599)
+            else -> false
         }
 
     /**
-     * Error stream dicoba lagi terbatas hanya bila user memang
-     * sedang ingin memutar; pause/stop tidak boleh dibangkitkan
-     * retry. Jatah habis = error ditampilkan jujur.
+     * Retry terbatas hanya untuk error transient dan hanya bila
+     * user memang sedang ingin memutar; pause/stop tidak boleh
+     * dibangkitkan retry. Jatah habis = error final jujur.
+     * Counter direset service saat STATE_READY, ganti item, atau
+     * retry manual user (prepare sesudah error final).
      */
-    fun shouldRetryError(retriesSoFar: Int, playWhenReady: Boolean): Boolean =
-        playWhenReady && retriesSoFar < MAX_ERROR_RETRIES
+    fun shouldRetryError(
+        errorCode: Int,
+        httpStatus: Int?,
+        retriesSoFar: Int,
+        playWhenReady: Boolean
+    ): Boolean =
+        playWhenReady &&
+            retriesSoFar < MAX_ERROR_RETRIES &&
+            isTransientError(errorCode, httpStatus)
 
     /** Jeda retry naik: percobaan ke-1 = 2 dtk, ke-2 = 4, ke-3 = 6. */
     fun retryDelayMs(retryAttempt: Int): Long =
@@ -42,12 +60,35 @@ object PlaybackPolicy {
      * tidak sedang memutar. Sedang memutar = foreground service
      * + notifikasi media yang menjaga sesi tetap hidup.
      */
+    /**
+     * Kualitas terbesar di bawah/sama batas, tanpa mengasumsikan
+     * urutan daftar extractor. Semua di atas batas = yang terkecil
+     * (tetap bisa diputar). Daftar kosong = null, pemanggil wajib
+     * menangani jujur, bukan crash last() pada daftar kosong.
+     */
+    fun pickQuality(
+        qualities: List<QualityOption>,
+        maxHeight: Int
+    ): QualityOption? =
+        qualities.filter { it.height <= maxHeight }
+            .maxByOrNull { it.height }
+            ?: qualities.minByOrNull { it.height }
+
+    /**
+     * seekToPrevious standar pemutar musik: sudah jalan lebih dari
+     * [PREVIOUS_RESTART_MS] = ulang lagu sekarang dari awal; baru
+     * mulai = lompat ke lagu sebelumnya. Tanpa riwayat selalu
+     * ulang dari awal.
+     */
+    const val PREVIOUS_RESTART_MS = 3_000L
+
+    fun shouldRestartOnPrevious(
+        positionMs: Long,
+        hasPrevious: Boolean
+    ): Boolean = !hasPrevious || positionMs > PREVIOUS_RESTART_MS
+
     fun shouldStopOnTaskRemoved(
         playWhenReady: Boolean,
         mediaItemCount: Int
     ): Boolean = !playWhenReady || mediaItemCount == 0
-
-    /** POST_NOTIFICATIONS hanya ada di Android 13+ (API 33). */
-    fun needsNotificationPermission(sdkInt: Int, granted: Boolean): Boolean =
-        sdkInt >= 33 && !granted
 }
