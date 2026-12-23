@@ -94,6 +94,8 @@ import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.layout.onSizeChanged
 import androidx.compose.ui.layout.ContentScale
+import androidx.compose.ui.focus.FocusRequester
+import androidx.compose.ui.focus.focusRequester
 import androidx.compose.ui.focus.onFocusChanged
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalDensity
@@ -237,7 +239,9 @@ fun STubeApp() {
     val playerState by PlayerController.state.collectAsState()
 
     var query by remember { mutableStateOf("") }
-    var searchFocused by remember { mutableStateOf(false) }
+    // Pencarian halaman sendiri (koreksi HP 17:02): riwayat/saran
+    // tidak lagi panel melayang menimpa Beranda.
+    var searchOpen by remember { mutableStateOf(false) }
     var suggestions by remember { mutableStateOf<List<String>>(emptyList()) }
     var searchHistory by remember {
         mutableStateOf(SearchHistoryStore.load(context))
@@ -513,8 +517,11 @@ fun STubeApp() {
             if (generation != queueGeneration) return@launch
             lastQueuePool = provisionalPool
             lastQueueProfile = profile
-            queueFrozenTop =
-                provisional.display.take(QueueLimits.FROZEN_TOP)
+            // Provisional TIDAK dibekukan: isinya cache personal
+            // yang bisa salah genre (bukti HP 17:02 pop punk ->
+            // DJ). Pembekuan 2 teratas baru setelah related video
+            // sekarang masuk dan genre antrean terkoreksi.
+            queueFrozenTop = emptyList()
             applyQueueResult(video, provisional)
             Log.i(
                 "STubeQueue",
@@ -632,6 +639,12 @@ fun STubeApp() {
                         version == queuePoolVersion
                     ) {
                         applyQueueResult(video, result)
+                        if (queueFrozenTop.isEmpty() &&
+                            relatedPool.isNotEmpty()
+                        ) {
+                            queueFrozenTop = result.display
+                                .take(QueueLimits.FROZEN_TOP)
+                        }
                     }
                     finishIfDone()
                 }
@@ -809,6 +822,7 @@ fun STubeApp() {
     fun submitSearch(raw: String = query) {
         val q = raw.trim()
         if (q.isBlank()) return
+        searchOpen = false
         query = q
         suggestions = emptyList()
         searchHistory = SearchHistoryStore.add(context, q)
@@ -824,9 +838,9 @@ fun STubeApp() {
     // oleh LaunchedEffect (key berubah) dan hasil basi dibuang dengan
     // memeriksa query saat hasil tiba. Gagal = kosong, diam.
     val currentQuery by rememberUpdatedState(query)
-    LaunchedEffect(query, searchFocused) {
+    LaunchedEffect(query, searchOpen) {
         val q = query.trim()
-        if (!searchFocused || q.isEmpty()) {
+        if (!searchOpen || q.isEmpty()) {
             suggestions = emptyList()
             return@LaunchedEffect
         }
@@ -1149,6 +1163,13 @@ fun STubeApp() {
 
     // Inti permintaan user: kembali saat video jalan = menyusut jadi
     // miniplayer, bukan keluar aplikasi.
+    BackHandler(
+        enabled = searchOpen &&
+            playerState.mode != PlayerMode.EXPANDED
+    ) {
+        searchOpen = false
+    }
+
     BackHandler(enabled = playerState.mode == PlayerMode.EXPANDED) {
         if (fullscreen) {
             fullscreen = false
@@ -1182,23 +1203,12 @@ fun STubeApp() {
                         color = Tokens.Accent
                     )
                     Spacer(Modifier.width(Tokens.SpaceMd))
-                    SearchPill(
-                        query = query,
-                        onQueryChange = { query = it },
-                        onFocusChange = { searchFocused = it },
-                        onSearch = { submitSearch() },
-                        onClear = {
-                            query = ""
-                            tab = AppTab.BERANDA
-                            category = Categories.first()
-                            loadCategory(Categories.first())
-                        },
-                        modifier = Modifier.weight(1f)
-                    )
-                    Spacer(Modifier.width(Tokens.SpaceSm))
-                    TextButton(
-                        onClick = { checkUpdate(manual = true) },
+                    // Pill pencarian hanya tombol membuka halaman
+                    // pencarian sendiri; header bersih tanpa tombol
+                    // Cek update (pindah ke Profil > Pengaturan).
+                    Row(
                         modifier = Modifier
+                            .weight(1f)
                             .clip(RoundedCornerShape(Tokens.RadiusPill))
                             .background(Tokens.GlassFill)
                             .border(
@@ -1206,135 +1216,30 @@ fun STubeApp() {
                                 Tokens.GlassBorder,
                                 RoundedCornerShape(Tokens.RadiusPill)
                             )
+                            .clickable { searchOpen = true }
+                            .padding(
+                                horizontal = Tokens.SpaceLg,
+                                vertical = Tokens.SpaceMd
+                            ),
+                        verticalAlignment = Alignment.CenterVertically
                     ) {
                         Text(
-                            "Cek update",
-                            color = Tokens.TextPrimary,
-                            fontSize = Tokens.TextMeta,
-                            maxLines = 1
+                            query.ifBlank { "Cari video" },
+                            color = Tokens.TextSecondary,
+                            fontSize = Tokens.TextBody,
+                            maxLines = 1,
+                            overflow = TextOverflow.Ellipsis,
+                            modifier = Modifier.weight(1f)
+                        )
+                        Icon(
+                            Icons.Filled.Search,
+                            contentDescription = "Buka pencarian",
+                            tint = Tokens.TextPrimary,
+                            modifier = Modifier.size(Tokens.IconSize)
                         )
                     }
                 }
-                // Dropdown saran/riwayat pencarian: query kosong =
-                // riwayat lokal, mengetik = saran extractor. Panel
-                // glass di aliran layout (mendorong konten), bukan
-                // overlay yang bisa menelan sentuhan di luar maksud.
-                if (searchFocused &&
-                    (suggestions.isNotEmpty() ||
-                        (query.isBlank() && searchHistory.isNotEmpty()))
-                ) {
-                    val showHistory = query.isBlank()
-                    Column(
-                        modifier = Modifier
-                            .fillMaxWidth()
-                            .padding(horizontal = Tokens.ScreenMargin)
-                            .clip(RoundedCornerShape(Tokens.RadiusDropdown))
-                            .background(Tokens.GlassFillStrong)
-                            .border(
-                                Tokens.BorderWidth,
-                                Tokens.GlassBorder,
-                                RoundedCornerShape(Tokens.RadiusDropdown)
-                            )
-                            .heightIn(max = Tokens.DropdownMaxHeight)
-                            .verticalScroll(rememberScrollState())
-                            .padding(vertical = Tokens.SpaceSm)
-                    ) {
-                        if (showHistory) {
-                            Row(
-                                modifier = Modifier
-                                    .fillMaxWidth()
-                                    .padding(
-                                        horizontal = Tokens.SpaceLg,
-                                        vertical = Tokens.SpaceXs
-                                    ),
-                                verticalAlignment = Alignment.CenterVertically
-                            ) {
-                                Text(
-                                    "Riwayat pencarian",
-                                    color = Tokens.TextSecondary,
-                                    fontSize = Tokens.TextMeta,
-                                    fontWeight = FontWeight.Bold,
-                                    modifier = Modifier.weight(1f)
-                                )
-                                TextButton(onClick = {
-                                    searchHistory = emptyList()
-                                    SearchHistoryStore.save(
-                                        context, emptyList()
-                                    )
-                                }) {
-                                    Text(
-                                        "Hapus semua",
-                                        color = Tokens.Accent,
-                                        fontSize = Tokens.TextMeta
-                                    )
-                                }
-                            }
-                        }
-                        val rows = if (showHistory) searchHistory
-                        else suggestions
-                        rows.forEach { item ->
-                            Row(
-                                modifier = Modifier
-                                    .fillMaxWidth()
-                                    .clickable { submitSearch(item) }
-                                    .padding(
-                                        horizontal = Tokens.SpaceLg,
-                                        vertical = Tokens.SpaceMd
-                                    ),
-                                verticalAlignment = Alignment.CenterVertically
-                            ) {
-                                if (showHistory) {
-                                    Icon(
-                                        painter = painterResource(
-                                            R.drawable.ic_nav_history
-                                        ),
-                                        contentDescription = null,
-                                        tint = Tokens.TextSecondary,
-                                        modifier = Modifier
-                                            .size(Tokens.IconSizeSmall)
-                                    )
-                                } else {
-                                    Icon(
-                                        Icons.Filled.Search,
-                                        contentDescription = null,
-                                        tint = Tokens.TextSecondary,
-                                        modifier = Modifier
-                                            .size(Tokens.IconSizeSmall)
-                                    )
-                                }
-                                Spacer(Modifier.width(Tokens.SpaceMd))
-                                Text(
-                                    item,
-                                    color = Tokens.TextPrimary,
-                                    fontSize = Tokens.TextBody,
-                                    maxLines = 1,
-                                    overflow = TextOverflow.Ellipsis,
-                                    modifier = Modifier.weight(1f)
-                                )
-                                if (showHistory) {
-                                    IconButton(onClick = {
-                                        searchHistory = searchHistory
-                                            .filter { it != item }
-                                        SearchHistoryStore.save(
-                                            context, searchHistory
-                                        )
-                                    }) {
-                                        Icon(
-                                            Icons.Filled.Close,
-                                            contentDescription =
-                                                "Hapus riwayat $item",
-                                            tint = Tokens.TextSecondary,
-                                            modifier = Modifier
-                                                .size(Tokens.IconSizeSmall)
-                                        )
-                                    }
-                                }
-                            }
-                        }
-                    }
-                    Spacer(Modifier.height(Tokens.SpaceMd))
-                }
-                if (tab == AppTab.BERANDA) {
+                if (tab == AppTab.BERANDA && !searchOpen) {
                 LazyRow(
                     contentPadding = PaddingValues(horizontal = Tokens.ScreenMargin),
                     horizontalArrangement = Arrangement.spacedBy(Tokens.SpaceSm)
@@ -1362,19 +1267,27 @@ fun STubeApp() {
                 if (webOpened) {
                     WebFeedScreen(
                         targetUrl = (tab.webUrl ?: lastWebTab.webUrl) ?: WEB_TAB_SARAN,
-                        visible = tab.webUrl != null,
+                        visible = tab.webUrl != null && !searchOpen,
                         reloadSignal = webReloadSignal,
                         paused = playerState.mode == PlayerMode.EXPANDED,
                         backEnabled = tab.webUrl != null &&
+                            !searchOpen &&
                             playerState.mode != PlayerMode.EXPANDED,
                         onWatchVideo = { openVideoId(it) },
                         onExit = { tab = AppTab.BERANDA },
                         modifier = Modifier
                             .fillMaxSize()
-                            .padding(bottom = Tokens.NavClearance)
+                            .padding(
+                                top = if (tab == AppTab.PROFIL) {
+                                    Tokens.BottomClearance
+                                } else {
+                                    Tokens.SpaceXs
+                                },
+                                bottom = Tokens.NavClearance
+                            )
                     )
                 }
-                if (tab == AppTab.BERANDA) {
+                if (tab == AppTab.BERANDA && !searchOpen) {
                 Box(
                     modifier = Modifier
                         .fillMaxSize()
@@ -1472,7 +1385,7 @@ fun STubeApp() {
                 }
                 }
                 }
-                if (tab == AppTab.RIWAYAT) {
+                if (tab == AppTab.RIWAYAT && !searchOpen) {
                 Box(
                     modifier = Modifier
                         .fillMaxSize()
@@ -1501,6 +1414,86 @@ fun STubeApp() {
                         }
                     )
                 }
+                }
+                if (tab == AppTab.PROFIL && !searchOpen) {
+                    // Pengaturan STube di halaman Profil; cek update
+                    // manual pindah ke sini dari header (v0.9.1).
+                    Column(
+                        modifier = Modifier
+                            .align(Alignment.TopCenter)
+                            .fillMaxWidth()
+                            .padding(
+                                horizontal = Tokens.ScreenMargin,
+                                vertical = Tokens.SpaceSm
+                            )
+                            .clip(
+                                RoundedCornerShape(Tokens.RadiusCard)
+                            )
+                            .background(Tokens.GlassFillStrong)
+                            .border(
+                                Tokens.BorderWidth,
+                                Tokens.GlassBorder,
+                                RoundedCornerShape(Tokens.RadiusCard)
+                            )
+                            .padding(
+                                horizontal = Tokens.SpaceLg,
+                                vertical = Tokens.SpaceMd
+                            )
+                    ) {
+                        Text(
+                            "Pengaturan",
+                            color = Tokens.TextPrimary,
+                            fontSize = Tokens.TextBody,
+                            fontWeight = FontWeight.Bold
+                        )
+                        Row(
+                            verticalAlignment =
+                                Alignment.CenterVertically
+                        ) {
+                            Text(
+                                "STube ${BuildConfig.VERSION_NAME}",
+                                color = Tokens.TextSecondary,
+                                fontSize = Tokens.TextMeta,
+                                modifier = Modifier.weight(1f)
+                            )
+                            TextButton(
+                                onClick = {
+                                    checkUpdate(manual = true)
+                                }
+                            ) {
+                                Text(
+                                    "Cek update",
+                                    color = Tokens.Accent,
+                                    fontSize = Tokens.TextMeta
+                                )
+                            }
+                        }
+                    }
+                }
+                if (searchOpen) {
+                    SearchPage(
+                        query = query,
+                        suggestions = suggestions,
+                        history = searchHistory,
+                        onQueryChange = { query = it },
+                        onSearch = { submitSearch() },
+                        onPick = { submitSearch(it) },
+                        onClearQuery = { query = "" },
+                        onDeleteHistoryItem = { item ->
+                            searchHistory = searchHistory
+                                .filter { it != item }
+                            SearchHistoryStore.save(
+                                context, searchHistory
+                            )
+                        },
+                        onClearHistory = {
+                            searchHistory = emptyList()
+                            SearchHistoryStore.save(
+                                context, emptyList()
+                            )
+                        },
+                        onClose = { searchOpen = false }
+                    )
                 }
                 if (opening) {
                     Row(
@@ -1608,7 +1601,8 @@ fun STubeApp() {
             )
         }
 
-        if (showNavbar && playerState.mode != PlayerMode.EXPANDED) {
+        if (showNavbar && !searchOpen &&
+            playerState.mode != PlayerMode.EXPANDED) {
         BottomNavbar(
             selected = tab,
             onSelect = { picked ->
@@ -1801,6 +1795,154 @@ fun STubeApp() {
     }
 }
 
+/**
+ * Halaman pencarian sendiri (koreksi HP user 2026-12-23 17:02):
+ * riwayat + saran tinggal di sini, Beranda bersih tanpa panel
+ * melayang. Query kosong = riwayat lokal, mengetik = saran
+ * extractor. Tap baris = cari; hasil tampil di daftar Beranda.
+ */
+@Composable
+fun SearchPage(
+    query: String,
+    suggestions: List<String>,
+    history: List<String>,
+    onQueryChange: (String) -> Unit,
+    onSearch: () -> Unit,
+    onPick: (String) -> Unit,
+    onClearQuery: () -> Unit,
+    onDeleteHistoryItem: (String) -> Unit,
+    onClearHistory: () -> Unit,
+    onClose: () -> Unit
+) {
+    val showHistory = query.isBlank()
+    val rows = if (showHistory) history else suggestions
+    Column(
+        modifier = Modifier
+            .fillMaxSize()
+            .background(Tokens.BackgroundBrush)
+            .padding(horizontal = Tokens.ScreenMargin)
+    ) {
+        Row(
+            verticalAlignment = Alignment.CenterVertically,
+            modifier = Modifier.padding(vertical = Tokens.SpaceSm)
+        ) {
+            TextButton(onClick = onClose) {
+                Text(
+                    "Kembali",
+                    color = Tokens.Accent,
+                    fontSize = Tokens.TextBody
+                )
+            }
+            SearchPill(
+                query = query,
+                onQueryChange = onQueryChange,
+                onFocusChange = {},
+                onSearch = onSearch,
+                onClear = onClearQuery,
+                modifier = Modifier.weight(1f),
+                autoFocus = true
+            )
+        }
+        if (showHistory && history.isNotEmpty()) {
+            Row(
+                verticalAlignment = Alignment.CenterVertically,
+                modifier = Modifier.padding(
+                    horizontal = Tokens.SpaceSm,
+                    vertical = Tokens.SpaceXs
+                )
+            ) {
+                Text(
+                    "Riwayat pencarian",
+                    color = Tokens.TextSecondary,
+                    fontSize = Tokens.TextMeta,
+                    fontWeight = FontWeight.Bold,
+                    modifier = Modifier.weight(1f)
+                )
+                TextButton(onClick = onClearHistory) {
+                    Text(
+                        "Hapus semua",
+                        color = Tokens.Accent,
+                        fontSize = Tokens.TextMeta
+                    )
+                }
+            }
+        }
+        if (rows.isEmpty()) {
+            Text(
+                if (showHistory) {
+                    "Belum ada riwayat pencarian. " +
+                        "Ketik kata kunci untuk mencari."
+                } else {
+                    "Tidak ada saran. Tekan Cari untuk mencari."
+                },
+                color = Tokens.TextSecondary,
+                fontSize = Tokens.TextBody,
+                modifier = Modifier.padding(Tokens.SpaceLg)
+            )
+        } else {
+            Column(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .weight(1f)
+                    .verticalScroll(rememberScrollState())
+            ) {
+                rows.forEach { item ->
+                    Row(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .clickable { onPick(item) }
+                            .padding(
+                                horizontal = Tokens.SpaceMd,
+                                vertical = Tokens.SpaceMd
+                            ),
+                        verticalAlignment = Alignment.CenterVertically
+                    ) {
+                        Icon(
+                            painter = painterResource(
+                                if (showHistory) {
+                                    R.drawable.ic_nav_history
+                                } else {
+                                    R.drawable.ic_nav_spark
+                                }
+                            ),
+                            contentDescription = null,
+                            tint = Tokens.TextSecondary,
+                            modifier = Modifier
+                                .size(Tokens.IconSizeSmall)
+                        )
+                        Spacer(Modifier.width(Tokens.SpaceMd))
+                        Text(
+                            item,
+                            color = Tokens.TextPrimary,
+                            fontSize = Tokens.TextBody,
+                            maxLines = 1,
+                            overflow = TextOverflow.Ellipsis,
+                            modifier = Modifier.weight(1f)
+                        )
+                        if (showHistory) {
+                            IconButton(
+                                onClick = {
+                                    onDeleteHistoryItem(item)
+                                }
+                            ) {
+                                Icon(
+                                    Icons.Filled.Close,
+                                    contentDescription =
+                                        "Hapus riwayat $item",
+                                    tint = Tokens.TextSecondary,
+                                    modifier = Modifier
+                                        .size(Tokens.IconSizeSmall)
+                                )
+                            }
+                        }
+                    }
+                }
+                Spacer(Modifier.height(Tokens.BottomClearance))
+            }
+        }
+    }
+}
+
 @Composable
 fun SearchPill(
     query: String,
@@ -1808,8 +1950,15 @@ fun SearchPill(
     onFocusChange: (Boolean) -> Unit,
     onSearch: () -> Unit,
     onClear: () -> Unit,
-    modifier: Modifier = Modifier
+    modifier: Modifier = Modifier,
+    autoFocus: Boolean = false
 ) {
+    val focusRequester = remember { FocusRequester() }
+    LaunchedEffect(autoFocus) {
+        if (autoFocus) {
+            runCatching { focusRequester.requestFocus() }
+        }
+    }
     Row(
         modifier = modifier
             .clip(RoundedCornerShape(Tokens.RadiusPill))
@@ -1827,6 +1976,7 @@ fun SearchPill(
             onValueChange = onQueryChange,
             modifier = Modifier
                 .weight(1f)
+                .focusRequester(focusRequester)
                 .onFocusChanged { onFocusChange(it.isFocused) }
                 .padding(vertical = Tokens.SpaceMd),
             singleLine = true,

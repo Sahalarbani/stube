@@ -37,17 +37,33 @@ enum class QueueMode(
     val label: String,
     val weights: QueueWeights
 ) {
+    // Nyambung paling ketat genre, Campuran genre-nyambung tetap
+    // dominan, Untukmu personal boleh lebih besar tapi ketidak-
+    // cocokan genre tetap dihukum agar tidak absurd (koreksi HP
+    // user 2026-12-23 17:02: pop punk -> antrean DJ funkot).
     CONNECTED(
         "nyambung", "Nyambung",
-        QueueWeights(related = 6.0, closeness = 5.0, personal = 1.5, trending = 0.3)
+        QueueWeights(
+            related = 6.0, closeness = 5.0, personal = 1.5,
+            trending = 0.3, genreMismatch = 14.0,
+            personalOnlyGate = 7.0
+        )
     ),
     MIXED(
         "campuran", "Campuran",
-        QueueWeights(related = 5.0, closeness = 4.0, personal = 3.5, trending = 0.8)
+        QueueWeights(
+            related = 5.0, closeness = 4.0, personal = 3.5,
+            trending = 0.8, genreMismatch = 9.0,
+            personalOnlyGate = 4.0
+        )
     ),
     FOR_YOU(
         "untukmu", "Untukmu",
-        QueueWeights(related = 2.0, closeness = 1.5, personal = 6.0, trending = 0.8)
+        QueueWeights(
+            related = 2.0, closeness = 1.5, personal = 6.0,
+            trending = 0.8, genreMismatch = 4.5,
+            personalOnlyGate = 1.0
+        )
     );
 
     companion object {
@@ -60,7 +76,11 @@ data class QueueWeights(
     val related: Double,
     val closeness: Double,
     val personal: Double,
-    val trending: Double
+    val trending: Double,
+    /** Hukuman kandidat berpenanda genre kuat yang tidak cocok konteks. */
+    val genreMismatch: Double,
+    /** Gerbang kandidat personal-saja tanpa bukti related/daftar. */
+    val personalOnlyGate: Double
 )
 
 object QueueLimits {
@@ -279,6 +299,68 @@ fun artistKey(video: VideoItem): String {
         .ifBlank { video.uploader.trim().lowercase() }
 }
 
+/**
+ * Penanda genre/konteks kuat dari judul. Kata-kata ini sengaja
+ * stopword selera (jangan jadi profil), tapi sebagai KONTEKS
+ * video sekarang mereka menentukan: konteks pop punk tidak
+ * boleh diseret antrean DJ funkot oleh selera personal user,
+ * dan sebaliknya konteks DJ tidak diseret personal non-DJ
+ * (koreksi HP user 2026-12-23 17:02, screenshot Neck Deep ->
+ * DJ funkot + Mariah Carey + live ceramah).
+ */
+enum class ContextMarker { DJ, DANGDUT, CERAMAH, SHOLAWAT, GAME, BERITA }
+
+private val ContextTokenSplit = Regex("[^a-z0-9]+")
+
+fun contextMarkers(title: String): Set<ContextMarker> {
+    val tokens = title.lowercase().split(ContextTokenSplit)
+        .filter { it.isNotBlank() }.toSet()
+    val markers = mutableSetOf<ContextMarker>()
+    if (tokens.any {
+            it in setOf(
+                "dj", "funkot", "remix", "bootleg", "breakbeat",
+                "jedag", "jedug", "jedagjedug", "horeg",
+                "nightcore", "fullbass", "dugem", "sped"
+            )
+        } || ("bass" in tokens && tokens.any {
+            it in setOf("boosted", "full", "slow")
+        })
+    ) {
+        markers += ContextMarker.DJ
+    }
+    if (tokens.any {
+            it in setOf("dangdut", "koplo", "campursari", "tarling")
+        }
+    ) {
+        markers += ContextMarker.DANGDUT
+    }
+    if (tokens.any {
+            it in setOf(
+                "ceramah", "kajian", "pengajian", "khutbah",
+                "tausiyah", "dakwah", "ustadz", "ustad", "habib"
+            )
+        }
+    ) {
+        markers += ContextMarker.CERAMAH
+    }
+    if (tokens.any {
+            it in setOf("sholawat", "solawat", "hadroh", "hadrah")
+        }
+    ) {
+        markers += ContextMarker.SHOLAWAT
+    }
+    if (tokens.any {
+            it in setOf("gameplay", "gaming", "walkthrough")
+        }
+    ) {
+        markers += ContextMarker.GAME
+    }
+    if (tokens.any { it in setOf("berita", "news") }) {
+        markers += ContextMarker.BERITA
+    }
+    return markers
+}
+
 private fun rankDecay(rank: Int): Double =
     if (rank < 0) 0.0 else 10.0 / (10.0 + rank)
 
@@ -341,6 +423,7 @@ fun rankQueue(
         }
 
     val currentCore = titleCoreTokens(context.current.title)
+    val currentMarkers = contextMarkers(context.current.title)
     val currentChannel = context.current.uploader.trim().lowercase()
     val weights = context.mode.weights
     val session = context.session
@@ -378,6 +461,28 @@ fun rankQueue(
             // Daftar yang sedang dilihat user: bonus kecil agar
             // provisional nyambung, bukan penentu.
             0.6 * rankDecay(candidate.listRank)
+        // Genre/konteks: kandidat berpenanda kuat yang tidak ada
+        // di konteks video sekarang dihukum keras per chip.
+        // Related video sekarang dominan; selera personal DJ
+        // tidak menyeret antrean saat konteks bukan DJ, dan
+        // sebaliknya personal non-DJ tidak menyeret konteks DJ.
+        val candidateMarkers = contextMarkers(video.title)
+        val foreignMarkers = candidateMarkers - currentMarkers
+        if (foreignMarkers.isNotEmpty()) {
+            score -= weights.genreMismatch
+        }
+        val personalOnly = candidate.personalRank >= 0 &&
+            candidate.relatedRank < 0 && candidate.listRank < 0
+        if (personalOnly) {
+            // Tanpa bukti related/daftar yang dilihat, kandidat
+            // personal harus melewati gerbang konteks dulu.
+            score -= weights.personalOnlyGate
+            if (currentMarkers.isNotEmpty() &&
+                candidateMarkers.intersect(currentMarkers).isEmpty()
+            ) {
+                score -= weights.genreMismatch * 0.6
+            }
+        }
         // Sinyal sesi: skip cepat menghukum cluster/channel sesi
         // ini kuat; tonton habis memberi bonus.
         if (channel.isNotBlank() && channel in session.skippedChannels) {

@@ -3,12 +3,17 @@ package com.arbdevai.stube
 import android.app.PendingIntent
 import android.content.Context
 import android.content.Intent
+import android.os.Handler
+import android.os.Looper
+import android.util.Log
 import androidx.core.net.toUri
+import androidx.media3.common.AudioAttributes
 import androidx.media3.common.C
 import androidx.media3.common.MediaItem
 import androidx.media3.common.MediaMetadata
 import androidx.media3.common.Player
 import androidx.media3.datasource.DefaultHttpDataSource
+import androidx.media3.exoplayer.DefaultLoadControl
 import androidx.media3.exoplayer.ExoPlayer
 import androidx.media3.exoplayer.source.MergingMediaSource
 import androidx.media3.exoplayer.source.ProgressiveMediaSource
@@ -48,14 +53,39 @@ data class PlayerUiState(
 object PlayerController {
     private var player: ExoPlayer? = null
     private var resolved: ResolvedVideo? = null
+    private var errorRetries = 0
+    private val retryHandler = Handler(Looper.getMainLooper())
 
     private val _state = MutableStateFlow(PlayerUiState())
     val state: StateFlow<PlayerUiState> = _state
 
     fun ensurePlayer(context: Context): ExoPlayer {
         player?.let { return it }
+        // Diagnosis macet background (HP user 2026-12-23 17:02):
+        // izin WAKE_LOCK ada di manifest tapi wake mode TIDAK
+        // pernah dipasang, jadi CPU/WiFi boleh tidur saat latar
+        // belakang/layar mati dan stream macet. WAKE_MODE_NETWORK
+        // menahan wake lock CPU+WiFi selama memutar. Audio focus
+        // juga belum ditangani, dan buffer default pendek untuk
+        // jaringan packet-loss user.
         val created = ExoPlayer.Builder(context.applicationContext)
             .setHandleAudioBecomingNoisy(true)
+            .setWakeMode(C.WAKE_MODE_NETWORK)
+            .setAudioAttributes(
+                AudioAttributes.Builder()
+                    .setUsage(C.USAGE_MEDIA)
+                    .setContentType(C.AUDIO_CONTENT_TYPE_MUSIC)
+                    .build(),
+                true
+            )
+            .setLoadControl(
+                DefaultLoadControl.Builder()
+                    .setBufferDurationsMs(
+                        60_000, 120_000, 2_500, 5_000
+                    )
+                    .setPrioritizeTimeOverSizeThresholds(true)
+                    .build()
+            )
             .build()
         created.addListener(object : Player.Listener {
             override fun onIsPlayingChanged(isPlaying: Boolean) {
@@ -63,6 +93,9 @@ object PlayerController {
             }
 
             override fun onPlaybackStateChanged(playbackState: Int) {
+                if (playbackState == Player.STATE_READY) {
+                    errorRetries = 0
+                }
                 _state.value = _state.value.copy(
                     buffering = playbackState == Player.STATE_BUFFERING,
                     durationMs = knownDurationMs(created),
@@ -86,11 +119,38 @@ object PlayerController {
                 )
             }
 
-            override fun onPlayerError(error: androidx.media3.common.PlaybackException) {
-                _state.value = _state.value.copy(
-                    error = "Gagal memutar: ${error.errorCodeName}",
-                    buffering = false
+            override fun onPlayerError(
+                error: androidx.media3.common.PlaybackException
+            ) {
+                // Jaringan packet-loss: error stream di background
+                // dulu berhenti total tanpa pemulihan (macet
+                // sendiri). Coba lagi terbatas dengan jeda naik;
+                // habis jatah baru error ditampilkan jujur.
+                Log.w(
+                    "STubePlayback",
+                    "error ${error.errorCodeName} " +
+                        "retry=$errorRetries"
                 )
+                if (created.playWhenReady && errorRetries < 3) {
+                    errorRetries++
+                    _state.value = _state.value.copy(
+                        buffering = true, error = null
+                    )
+                    retryHandler.postDelayed({
+                        if (player === created &&
+                            created.playWhenReady
+                        ) {
+                            created.prepare()
+                            created.playWhenReady = true
+                        }
+                    }, errorRetries * 2_000L)
+                } else {
+                    _state.value = _state.value.copy(
+                        error = "Gagal memutar: " +
+                            error.errorCodeName,
+                        buffering = false
+                    )
+                }
             }
         })
         player = created
@@ -110,6 +170,7 @@ object PlayerController {
         startPositionMs: Long = 0
     ) {
         resolved = video
+        errorRetries = 0
         val quality = video.qualities.firstOrNull { it.height <= 720 }
             ?: video.qualities.last()
         _state.value = PlayerUiState(
@@ -157,6 +218,11 @@ object PlayerController {
     ): androidx.media3.exoplayer.source.MediaSource {
         val factory = ProgressiveMediaSource.Factory(
             DefaultHttpDataSource.Factory()
+                // Timeout longgar jaringan packet-loss user;
+                // default 8 dtk terlalu cepat menyerah di latar.
+                .setConnectTimeoutMs(15_000)
+                .setReadTimeoutMs(30_000)
+                .setAllowCrossProtocolRedirects(true)
                 .setUserAgent(
                     "Mozilla/5.0 (Linux; Android 14) AppleWebKit/537.36 " +
                         "(KHTML, like Gecko) Chrome/131.0 Mobile Safari/537.36"

@@ -300,3 +300,26 @@
   sekarang pelonggaran hanya bila reserve ketat < 3. (2) Lagu
   beda artis sama kehitung varian (inti 2 kata, mirip 0,5);
   varian sekarang wajib >=2 kata inti bersama + mirip >=0,6.
+- v0.9.1 (2026-12-23): koreksi HP user 17:02 sesudah v0.9.0
+  terlanjur rilis, jadi rilis baru bukan ubah diam-diam.
+  (1) Genre Berikutnya tidak nyambung (Neck Deep pop punk ->
+  DJ funkot + Mariah + live ceramah): penanda konteks genre
+  kuat (DJ/dangdut/ceramah/sholawat/game/berita) di ranker,
+  kandidat berpenanda asing dihukum keras per chip (Nyambung
+  14/Campuran 9/Untukmu 4,5), gerbang personal-saja tanpa
+  bukti related (7/4/1), konteks berpenanda menghukum personal
+  tanpa penanda sama. Provisional cache personal tidak lagi
+  dibekukan; pembekuan 2 teratas baru sesudah related masuk.
+  Test: pop punk tidak antrean DJ, DJ tidak diseret non-DJ.
+  (2) Macet background: diagnosis code WAKE_LOCK ada di
+  manifest tapi setWakeMode tidak pernah dipasang; sekarang
+  WAKE_MODE_NETWORK + audio focus ditangani + buffer
+  60-120 dtk + timeout HTTP 15/30 dtk + retry error stream
+  maks 3 jeda naik (log STubePlayback). Akar paling mungkin,
+  BELUM bukti HP; sisa media service Bagian 3 (track video
+  tetap ditarik di background).
+  (3) Pencarian halaman sendiri (SearchPage: riwayat + saran
+  di sana, autofocus, back menutup), Beranda bersih, pill
+  header hanya tombol buka pencarian.
+  (4) Tombol Cek update dihapus dari header, pindah kartu
+  Pengaturan di halaman Profil (fungsi manual v0.8.3 sama).

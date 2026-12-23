@@ -509,4 +509,150 @@ class QueueRankerTest {
             elapsedMs < 100
         )
     }
+
+    // Koreksi HP user 2026-12-23 17:02: konteks pop punk tidak
+    // boleh menghasilkan antrean DJ funkot dari selera personal.
+    @Test
+    fun konteksPopPunkTidakDisheretAntreanDj() {
+        val current = item("Neck Deep - December (Lyrics)", "Neck Deep")
+        val djPersonal = listOf(
+            item("DJ FUNKOT SAMPAI MENUTUP MATA VIRAL", "Channel DJ Satu"),
+            item("DJ SALAHKAH KITA JEDAG JEDUG", "Channel DJ Dua"),
+            item("FUNKOT FULL BASS HOREG TERBARU", "Channel DJ Tiga")
+        )
+        val mariah = item(
+            "Mariah Carey - All I Want For Christmas",
+            "Mariah Carey"
+        )
+        val ceramah = item(
+            "LIVE Ceramah Ustadz Abdul Somad Terbaru",
+            "Channel Dakwah"
+        ).copy(isLive = true)
+        val relatedPopPunk = listOf(
+            item("Neck Deep - Wish You Were Here", "Neck Deep"),
+            item("The Story So Far - Empty Space", "The Story So Far"),
+            item("Blink-182 - All The Small Things", "Blink-182"),
+            item("Paramore - Still Into You", "Paramore"),
+            item("State Champs - Secrets", "State Champs"),
+            item("Real Friends - Mess", "Real Friends"),
+            item("Knuckle Puck - Untitled", "Knuckle Puck"),
+            item("Seaway - Something Wonderful", "Seaway")
+        )
+        // Profil user memang condong DJ (riwayat DJ).
+        val djProfile = buildTasteProfile(
+            listOf(
+                record(
+                    "aaaaaaaaaaa",
+                    "DJ SAMPAI MENUTUP MATA FUNKOT", "Channel DJ Satu"
+                ),
+                record(
+                    "bbbbbbbbbbb",
+                    "DJ SALAHKAH KITA VIRAL", "Channel DJ Dua"
+                )
+            ),
+            emptyList(), now
+        )
+        val pool = buildCandidatePool(
+            related = relatedPopPunk,
+            personal = djPersonal + mariah,
+            trending = listOf(ceramah)
+        )
+        for (mode in listOf(QueueMode.CONNECTED, QueueMode.MIXED)) {
+            val result = rankQueue(
+                pool, QueueContext(current, djProfile, mode = mode)
+            )
+            val top = result.display.take(5)
+            assertTrue(
+                "$mode: DJ/ceramah tidak boleh di 5 pertama: " +
+                    top.map { it.title },
+                top.none { video ->
+                    contextMarkers(video.title).isNotEmpty()
+                }
+            )
+            assertTrue(
+                "$mode: related pop punk harus dominan",
+                top.count { video ->
+                    relatedPopPunk.any { it.url == video.url }
+                } >= 4
+            )
+        }
+        // Untukmu boleh personal lebih besar, tapi jangan absurd:
+        // posisi pertama tetap related, DJ tidak di 3 pertama.
+        val forYou = rankQueue(
+            pool,
+            QueueContext(current, djProfile, mode = QueueMode.FOR_YOU)
+        )
+        assertTrue(
+            relatedPopPunk.any {
+                it.url == forYou.display.first().url
+            }
+        )
+        assertTrue(
+            forYou.display.take(3).none { video ->
+                ContextMarker.DJ in contextMarkers(video.title)
+            }
+        )
+        // Provisional personal-saja (related belum datang) pun
+        // tidak boleh menaruh DJ di teratas konteks pop punk.
+        val provisional = rankQueue(
+            buildCandidatePool(personal = djPersonal + mariah),
+            QueueContext(current, djProfile)
+        )
+        assertEquals(mariah.url, provisional.display.first().url)
+    }
+
+    // Sebaliknya: konteks DJ tidak diseret personal non-DJ.
+    @Test
+    fun konteksDjTidakDisheretPersonalNonDj() {
+        val current = item(
+            "DJ SAMPAI MENUTUP MATA - ACHA SEPTRIASA FUNKOT VIRAL",
+            "Channel DJ Awal"
+        )
+        val relatedDj = listOf(
+            item("DJ FUNKOT LAGU GALAU VIRAL TIKTOK", "Channel DJ Satu"),
+            item("DJ BREAKBEAT FULL BASS TERBARU", "Channel DJ Dua"),
+            item("FUNKOT JEDAG JEDUG HOREG", "Channel DJ Tiga"),
+            item("DJ REMIX LAGU BARAT SLOW BASS", "Channel DJ Empat"),
+            item("DJ BOOTLEG VIRAL FYP", "Channel DJ Lima"),
+            item("FUNKOT DUGEM NONSTOP", "Channel DJ Enam")
+        )
+        val personalNonDj = listOf(
+            item("Slank - Terlalu Manis Lirik", "Slank"),
+            item("Iwan Fals - Bento Lirik", "Iwan Fals"),
+            item("Dewa 19 - Kangen Lirik", "Dewa 19")
+        )
+        val result = rankQueue(
+            buildCandidatePool(
+                related = relatedDj,
+                personal = personalNonDj
+            ),
+            QueueContext(current, slankProfile())
+        )
+        val top = result.display.take(5)
+        assertTrue(
+            "konteks DJ: 5 pertama harus DJ: " + top.map { it.title },
+            top.all { video ->
+                ContextMarker.DJ in contextMarkers(video.title)
+            }
+        )
+    }
+
+    @Test
+    fun penandaKonteksGenre() {
+        assertTrue(
+            ContextMarker.DJ in
+                contextMarkers("DJ FUNKOT VIRAL TIKTOK")
+        )
+        assertTrue(
+            ContextMarker.CERAMAH in
+                contextMarkers("Live Ceramah Ustadz Terbaru")
+        )
+        assertTrue(
+            contextMarkers("Neck Deep - December (Lyrics)")
+                .isEmpty()
+        )
+        assertTrue(
+            contextMarkers("Slank - Terlalu Manis Lirik").isEmpty()
+        )
+    }
 }
