@@ -328,17 +328,12 @@ fun isVariantOf(title: String, currentTitle: String): Boolean {
             segA.second.intersect(segB.first).isNotEmpty()
         return straight || crossed
     }
-    // Satu judul berhubung, lain tidak ("DJ SAMPAI MENUTUP
-    // MATA FUNKOT" vs "SAMPAI MENUTUP MATA - ACHA..."):
-    // varian wajib berbagi kata di kedua segmen judul
-    // berhubung; berbagi segmen artis saja bukan varian.
-    val dashed = segA ?: segB
-    if (dashed != null) {
-        return shared.intersect(dashed.first).isNotEmpty() &&
-            shared.intersect(dashed.second).isNotEmpty()
-    }
-    // Keduanya tanpa hubung: >=2 kata inti bersama +
-    // kemiripan >=0,6 sudah cukup (kasus DJ varian viral).
+    // Salah satu/keduanya tanpa hubung ("DJ SAMPAI MENUTUP
+    // MATA FUNKOT" vs "... - ACHA SEPTRIASA"): tidak ada
+    // segmen artis yang bisa dibedakan, >=2 kata inti bersama
+    // + kemiripan >=0,6 adalah varian (kasus DJ viral).
+    // Perlindungan lagu beda artis sama berlaku format
+    // berhubung di kedua judul di atas.
     return true
 }
 
