@@ -399,8 +399,19 @@ fun interleaveTrending(
 object PersonalFeedRepo {
     private const val TAG = "STubeFeed"
 
+    /**
+     * Muat pool kandidat personal (tampil + reserve, cap di
+     * FeedVariant). [refreshCount] memutar benih: 2 jangkar
+     * tetap (tontonan kuat teratas) + 2 rotasi dari benih
+     * beragam berikutnya, agar refresh yang fetch ulang tidak
+     * selalu menarik related dari video yang sama persis.
+     * Impresi TIDAK dicatat di sini lagi: yang dicatat hanya
+     * yang benar-benar tampil (MainActivity sesudah varian),
+     * reserve yang belum tampil bukan impresi.
+     */
     suspend fun load(
         sessionId: String = "",
+        refreshCount: Int = 0,
         onPartial: ((List<VideoItem>) -> Unit)? = null
     ): List<VideoItem> =
         withContext(Dispatchers.IO) {
@@ -429,20 +440,23 @@ object PersonalFeedRepo {
 
             // Benih beragam: tontonan kuat dari inti judul/channel
             // yang berbeda-beda, bukan 3 varian lagu yang sama.
-            val seeds = mutableListOf<WatchRecord>()
+            // Kumpulkan sampai 8: 2 jangkar tetap + 2 rotasi
+            // bergeser tiap refresh (Rilis B).
+            val seedCandidates = mutableListOf<WatchRecord>()
             for (record in history
                 .filter { it.totalWatchedSec >= 30 }
                 .sortedByDescending { watchWeight(it, now) }) {
-                val duplicate = seeds.any { seed ->
+                val duplicate = seedCandidates.any { seed ->
                     titleSimilarity(record.title, seed.title) >= 0.45 ||
                         (record.uploader.isNotBlank() &&
                             record.uploader.equals(
                                 seed.uploader, ignoreCase = true
                             ))
                 }
-                if (!duplicate) seeds.add(record)
-                if (seeds.size >= 4) break
+                if (!duplicate) seedCandidates.add(record)
+                if (seedCandidates.size >= 8) break
             }
+            val seeds = rotateSeeds(seedCandidates, refreshCount)
             val favoriteChannel = profile.channelWeights
                 .filter { it.value > 0 }
                 .maxByOrNull { it.value }?.key
@@ -472,8 +486,16 @@ object PersonalFeedRepo {
                         }
                     }
                 }
+                // Query benih ikut rotasi: pencarian teratas
+                // jangkar, satu lagi bergeser antar pencarian
+                // berikutnya + channel favorit.
+                val rotatingQueries = (
+                    profile.topSearches.drop(1) +
+                        listOfNotNull(favoriteChannel)
+                    ).distinct()
                 val searchQueries = (
-                    profile.topSearches.take(2) +
+                    profile.topSearches.take(1) +
+                        rotateWindow(rotatingQueries, refreshCount, 1) +
                         listOfNotNull(favoriteChannel)
                     ).distinct().take(3)
                 val searchJobs = searchQueries.map { query ->
@@ -570,10 +592,37 @@ object PersonalFeedRepo {
                         else -> null
                     }
                 }
-                val result = interleaveTrending(ranked, trending, profile)
-                // Impresi dicatat sekali per muat daftar personal.
-                LocalDb.recordImpressions(result)
-                result
+                // Pool tampil+reserve; pemotongan tampilan dan
+                // pencatatan impresi urusan varian di UI.
+                interleaveTrending(ranked, trending, profile)
+                    .take(FeedVariantLimits.POOL_SIZE)
             }
         }
+}
+
+/**
+ * Jendela rotasi deterministik: [count] item mulai dari
+ * offset refreshCount*count, membungkus ujung daftar.
+ * Daftar kosong / count<=0 = kosong.
+ */
+fun <T> rotateWindow(
+    items: List<T>,
+    refreshCount: Int,
+    count: Int
+): List<T> {
+    if (items.isEmpty() || count <= 0) return emptyList()
+    val take = minOf(count, items.size)
+    val start = ((refreshCount.coerceAtLeast(0) * count) %
+        items.size + items.size) % items.size
+    return List(take) { items[(start + it) % items.size] }
+}
+
+/**
+ * Benih related: 2 jangkar tetap teratas + 2 rotasi dari
+ * sisanya. Kandidat <=4 = semua dipakai apa adanya.
+ */
+fun <T> rotateSeeds(candidates: List<T>, refreshCount: Int): List<T> {
+    if (candidates.size <= 4) return candidates
+    return candidates.take(2) +
+        rotateWindow(candidates.drop(2), refreshCount, 2)
 }
