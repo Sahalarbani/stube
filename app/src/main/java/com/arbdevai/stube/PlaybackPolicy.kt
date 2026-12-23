@@ -1,6 +1,7 @@
 package com.arbdevai.stube
 
 import androidx.media3.common.PlaybackException
+import androidx.media3.common.Player
 
 /**
  * Logika murni keputusan playback (tanpa Android/player) agar bisa
@@ -35,20 +36,20 @@ object PlaybackPolicy {
         }
 
     /**
-     * Retry terbatas hanya untuk error transient dan hanya bila
-     * user memang sedang ingin memutar; pause/stop tidak boleh
-     * dibangkitkan retry. Jatah habis = error final jujur.
+     * Retry terbatas hanya untuk error transient. Pause UI
+     * biasa tidak membatalkan/memblokir retry (v0.10.1):
+     * prepare saat pause hanya memuat buffer, tidak memutar.
+     * Yang membatalkan hanya stop/next/ganti video.
+     * Jatah habis = error final jujur.
      * Counter direset service saat STATE_READY, ganti item, atau
      * retry manual user (prepare sesudah error final).
      */
     fun shouldRetryError(
         errorCode: Int,
         httpStatus: Int?,
-        retriesSoFar: Int,
-        playWhenReady: Boolean
+        retriesSoFar: Int
     ): Boolean =
-        playWhenReady &&
-            retriesSoFar < MAX_ERROR_RETRIES &&
+        retriesSoFar < MAX_ERROR_RETRIES &&
             isTransientError(errorCode, httpStatus)
 
     /** Jeda retry naik: percobaan ke-1 = 2 dtk, ke-2 = 4, ke-3 = 6. */
@@ -218,13 +219,68 @@ object PlaybackPolicy {
     fun shouldFallbackFromDash(
         isDash: Boolean,
         alreadyFellBack: Boolean,
-        playWhenReady: Boolean,
         errorCode: Int,
         httpStatus: Int?
     ): Boolean =
-        isDash && !alreadyFellBack && playWhenReady &&
+        isDash && !alreadyFellBack &&
             !isTransientError(errorCode, httpStatus) &&
             httpStatus !in setOf(403, 404, 410)
+
+    /**
+     * Nama alasan onPlayWhenReadyChanged untuk log: pause dari
+     * UI (USER_REQUEST) vs audio focus/noisy/remote harus bisa
+     * dibedakan dari log HP, bukan ditebak. Nilai mentah tetap
+     * di-log pemanggil di samping nama ini.
+     */
+    fun playWhenReadyReasonName(reason: Int): String = when (reason) {
+        Player.PLAY_WHEN_READY_CHANGE_REASON_USER_REQUEST ->
+            "USER_REQUEST"
+        Player.PLAY_WHEN_READY_CHANGE_REASON_AUDIO_FOCUS_LOSS ->
+            "AUDIO_FOCUS_LOSS"
+        Player.PLAY_WHEN_READY_CHANGE_REASON_AUDIO_BECOMING_NOISY ->
+            "AUDIO_BECOMING_NOISY"
+        Player.PLAY_WHEN_READY_CHANGE_REASON_REMOTE -> "REMOTE"
+        Player.PLAY_WHEN_READY_CHANGE_REASON_END_OF_MEDIA_ITEM ->
+            "END_OF_MEDIA_ITEM"
+        Player.PLAY_WHEN_READY_CHANGE_REASON_SUPPRESSED_TOO_LONG ->
+            "SUPPRESSED_TOO_LONG"
+        else -> "UNKNOWN"
+    }
+
+    enum class ManualRetryAction {
+        // Pemulihan/retry untuk item yang sama sedang jalan:
+        // Coba lagi diabaikan, tangga TIDAK direset dan
+        // prepare tidak diulang di tengah jalan.
+        IGNORE_RECOVERY_RUNNING,
+        // Error final stream ditolak: tangga segar dari awal.
+        START_FRESH_LADDER,
+        // Bukan keduanya (item baru / error lain): prepare biasa.
+        PREPARE
+    }
+
+    fun manualRetryAction(
+        recoveryActive: Boolean,
+        hasFinalError: Boolean,
+        rejectedHttp: Int?,
+        sameItem: Boolean
+    ): ManualRetryAction = when {
+        recoveryActive && sameItem ->
+            ManualRetryAction.IGNORE_RECOVERY_RUNNING
+        hasFinalError && rejectedHttp != null && sameItem ->
+            ManualRetryAction.START_FRESH_LADDER
+        else -> ManualRetryAction.PREPARE
+    }
+
+    /**
+     * Latch pemulihan hanya dibersihkan return dini yang
+     * generasinya masih pemilik terkini. Generasi lama yang
+     * basi karena pemulihan baru mengambil alih tidak boleh
+     * menghapus retryPending/status pemilik baru.
+     */
+    fun shouldClearRecoveryLatch(
+        ownerGeneration: Int,
+        currentGeneration: Int
+    ): Boolean = ownerGeneration == currentGeneration
 
     fun shouldStopOnTaskRemoved(
         playWhenReady: Boolean,

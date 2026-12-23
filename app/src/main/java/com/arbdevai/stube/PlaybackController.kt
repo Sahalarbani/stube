@@ -34,6 +34,9 @@ data class PlayerUiState(
     val durationMs: Long = 0,
     val buffering: Boolean = false,
     val error: String? = null,
+    // Status pemulihan berjalan dari service ("Memulihkan
+    // stream… langkah 2/4"); null = tidak ada pemulihan.
+    val recoveryStatus: String? = null,
     val url: String = "",
     val viewCount: Long = 0,
     val isLive: Boolean = false,
@@ -470,6 +473,9 @@ object PlayerController {
         val retrying = extras.getBoolean(
             MediaItems.EXTRA_SESSION_RETRYING, false
         )
+        val recoveryStatus = extras.getString(
+            MediaItems.EXTRA_SESSION_RECOVERY_STATUS
+        )
         val actual = extras.getInt(
             MediaItems.EXTRA_SESSION_ACTUAL_HEIGHT,
             _state.value.actualQualityHeight
@@ -484,6 +490,7 @@ object PlayerController {
             buffering = retrying ||
                 controller?.playbackState ==
                 Player.STATE_BUFFERING,
+            recoveryStatus = recoveryStatus,
             hasNext = hasNext,
             hasPrevious = hasPrevious
         )
@@ -852,6 +859,18 @@ object PlayerController {
      * retry-nya; tidak perlu custom command.
      */
     fun retry() {
+        // Pemulihan sedang jalan: Coba lagi tidak mereset
+        // tangga (service juga mengabaikan prepare-nya).
+        if (_state.value.recoveryStatus != null &&
+            _state.value.error == null
+        ) {
+            Log.i(
+                "STubeResolver",
+                "Coba lagi UI diabaikan, pemulihan jalan: " +
+                    _state.value.recoveryStatus
+            )
+            return
+        }
         _state.value = _state.value.copy(
             error = null, buffering = true
         )

@@ -10,29 +10,28 @@ import org.junit.Test
 class PlaybackPolicyTest {
 
     @Test
-    fun retryHanyaErrorTransientSaatInginMemutar() {
+    fun retryHanyaErrorTransientPauseTidakMemblokir() {
         val network =
             PlaybackException.ERROR_CODE_IO_NETWORK_CONNECTION_FAILED
-        assertTrue(PlaybackPolicy.shouldRetryError(network, null, 0, true))
-        assertTrue(PlaybackPolicy.shouldRetryError(network, null, 2, true))
+        assertTrue(PlaybackPolicy.shouldRetryError(network, null, 0))
+        assertTrue(PlaybackPolicy.shouldRetryError(network, null, 2))
         // Jatah maks 3: sesudah itu error final tampil jujur.
         assertFalse(
-            PlaybackPolicy.shouldRetryError(network, null, 3, true)
+            PlaybackPolicy.shouldRetryError(network, null, 3)
         )
-        // Pause/stop tidak boleh dibangkitkan retry.
-        assertFalse(
-            PlaybackPolicy.shouldRetryError(network, null, 0, false)
-        )
+        // Pause UI biasa tidak memblokir retry (v0.10.1):
+        // prepare saat pause hanya memuat buffer. Keputusan
+        // ini tidak lagi menerima playWhenReady sama sekali.
         assertTrue(
             PlaybackPolicy.shouldRetryError(
                 PlaybackException
                     .ERROR_CODE_IO_NETWORK_CONNECTION_TIMEOUT,
-                null, 0, true
+                null, 0
             )
         )
         assertTrue(
             PlaybackPolicy.shouldRetryError(
-                PlaybackException.ERROR_CODE_TIMEOUT, null, 0, true
+                PlaybackException.ERROR_CODE_TIMEOUT, null, 0
             )
         )
     }
@@ -44,38 +43,38 @@ class PlaybackPolicyTest {
         // 403/404/410 = stream ditolak/kedaluwarsa: URL yang sama
         // tidak akan sembuh dengan diulang.
         assertFalse(
-            PlaybackPolicy.shouldRetryError(badHttp, 403, 0, true)
+            PlaybackPolicy.shouldRetryError(badHttp, 403, 0)
         )
         assertFalse(
-            PlaybackPolicy.shouldRetryError(badHttp, 404, 0, true)
+            PlaybackPolicy.shouldRetryError(badHttp, 404, 0)
         )
         assertFalse(
-            PlaybackPolicy.shouldRetryError(badHttp, 410, 0, true)
+            PlaybackPolicy.shouldRetryError(badHttp, 410, 0)
         )
         assertFalse(
-            PlaybackPolicy.shouldRetryError(badHttp, null, 0, true)
+            PlaybackPolicy.shouldRetryError(badHttp, null, 0)
         )
         // 408/429/5xx transient sisi server: boleh retry terbatas.
         assertTrue(
-            PlaybackPolicy.shouldRetryError(badHttp, 408, 0, true)
+            PlaybackPolicy.shouldRetryError(badHttp, 408, 0)
         )
         assertTrue(
-            PlaybackPolicy.shouldRetryError(badHttp, 429, 0, true)
+            PlaybackPolicy.shouldRetryError(badHttp, 429, 0)
         )
         assertTrue(
-            PlaybackPolicy.shouldRetryError(badHttp, 503, 0, true)
+            PlaybackPolicy.shouldRetryError(badHttp, 503, 0)
         )
         // Error non-transient lain tidak diulang.
         assertFalse(
             PlaybackPolicy.shouldRetryError(
                 PlaybackException.ERROR_CODE_DECODER_INIT_FAILED,
-                null, 0, true
+                null, 0
             )
         )
         assertFalse(
             PlaybackPolicy.shouldRetryError(
                 PlaybackException.ERROR_CODE_IO_FILE_NOT_FOUND,
-                null, 0, true
+                null, 0
             )
         )
     }
@@ -257,31 +256,28 @@ class PlaybackPolicyTest {
         // DASH gagal parser: fallback progressive sekali.
         assertTrue(
             PlaybackPolicy.shouldFallbackFromDash(
-                true, false, true, parsing, null
+                true, false, parsing, null
             )
         )
         // Sudah fallback: tidak loop.
         assertFalse(
             PlaybackPolicy.shouldFallbackFromDash(
-                true, true, true, parsing, null
+                true, true, parsing, null
             )
         )
         // Progressive: tidak ada yang di-fallback-kan.
         assertFalse(
             PlaybackPolicy.shouldFallbackFromDash(
-                false, false, true, parsing, null
+                false, false, parsing, null
             )
         )
-        // Pause: jangan bangkitkan pemutaran.
-        assertFalse(
-            PlaybackPolicy.shouldFallbackFromDash(
-                true, false, false, parsing, null
-            )
-        )
+        // Pause tidak memblokir fallback (v0.10.1): stream
+        // diperbaiki, pemutaran tetap pause. Keputusan ini
+        // tidak lagi menerima playWhenReady.
         // Transient jaringan: retry biasa, DASH dipertahankan.
         assertFalse(
             PlaybackPolicy.shouldFallbackFromDash(
-                true, false, true,
+                true, false,
                 PlaybackException
                     .ERROR_CODE_IO_NETWORK_CONNECTION_FAILED,
                 null
@@ -290,7 +286,7 @@ class PlaybackPolicyTest {
         // 403 masuk tangga resolver progressive, bukan jalur ini.
         assertFalse(
             PlaybackPolicy.shouldFallbackFromDash(
-                true, false, true,
+                true, false,
                 PlaybackException.ERROR_CODE_IO_BAD_HTTP_STATUS,
                 403
             )
@@ -336,6 +332,92 @@ class PlaybackPolicyTest {
         )
         assertEquals(
             360, PlaybackPolicy.autoCapForResolve(9_000, 720)
+        )
+    }
+
+    @Test
+    fun cobaLagiSaatPemulihanJalanTidakResetTangga() {
+        // Pemulihan item sama jalan: abaikan, jangan reset.
+        assertEquals(
+            PlaybackPolicy.ManualRetryAction
+                .IGNORE_RECOVERY_RUNNING,
+            PlaybackPolicy.manualRetryAction(
+                recoveryActive = true, hasFinalError = false,
+                rejectedHttp = 403, sameItem = true
+            )
+        )
+        // Walau error final lama masih tercatat, pemulihan
+        // yang jalan menang.
+        assertEquals(
+            PlaybackPolicy.ManualRetryAction
+                .IGNORE_RECOVERY_RUNNING,
+            PlaybackPolicy.manualRetryAction(
+                recoveryActive = true, hasFinalError = true,
+                rejectedHttp = 403, sameItem = true
+            )
+        )
+        // Error final tanpa pemulihan: tangga segar.
+        assertEquals(
+            PlaybackPolicy.ManualRetryAction.START_FRESH_LADDER,
+            PlaybackPolicy.manualRetryAction(
+                recoveryActive = false, hasFinalError = true,
+                rejectedHttp = 403, sameItem = true
+            )
+        )
+        // Item baru dari UI tidak pernah diabaikan.
+        assertEquals(
+            PlaybackPolicy.ManualRetryAction.PREPARE,
+            PlaybackPolicy.manualRetryAction(
+                recoveryActive = true, hasFinalError = true,
+                rejectedHttp = 403, sameItem = false
+            )
+        )
+        // Error bukan penolakan stream: prepare biasa.
+        assertEquals(
+            PlaybackPolicy.ManualRetryAction.PREPARE,
+            PlaybackPolicy.manualRetryAction(
+                recoveryActive = false, hasFinalError = true,
+                rejectedHttp = null, sameItem = true
+            )
+        )
+    }
+
+    @Test
+    fun namaAlasanPlayWhenReadyUntukLog() {
+        assertEquals(
+            "USER_REQUEST",
+            PlaybackPolicy.playWhenReadyReasonName(
+                androidx.media3.common.Player
+                    .PLAY_WHEN_READY_CHANGE_REASON_USER_REQUEST
+            )
+        )
+        assertEquals(
+            "AUDIO_FOCUS_LOSS",
+            PlaybackPolicy.playWhenReadyReasonName(
+                androidx.media3.common.Player
+                    .PLAY_WHEN_READY_CHANGE_REASON_AUDIO_FOCUS_LOSS
+            )
+        )
+        assertEquals(
+            "UNKNOWN",
+            PlaybackPolicy.playWhenReadyReasonName(999)
+        )
+    }
+
+    @Test
+    fun latchPemulihanHanyaDibersihkanPemilikGenerasi() {
+        // Return dini (stopping/URL basi) generasi terkini:
+        // latch retryPending/status wajib dibersihkan.
+        assertTrue(
+            PlaybackPolicy.shouldClearRecoveryLatch(3, 3)
+        )
+        // Generasi lama basi karena pemulihan baru mengambil
+        // alih: tidak boleh menghapus latch pemilik baru.
+        assertFalse(
+            PlaybackPolicy.shouldClearRecoveryLatch(2, 3)
+        )
+        assertFalse(
+            PlaybackPolicy.shouldClearRecoveryLatch(4, 3)
         )
     }
 }
