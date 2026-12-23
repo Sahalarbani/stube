@@ -933,3 +933,6 @@
   DB naik v4. Jangan tawarkan downgrade ke v0.10.1 sebagai
   jalur aman. Vonis roxmax v0.11.1: boleh push branch CI,
   merge/rilis setelah CI hijau.
+  Branch review/v0.11.1-fixes commit 5cbd7cc CI dispatch
+  51349672158 HIJAU (unit test + build signed APK), vonis
+  roxmax boleh merge/rilis setelah hijau terpenuhi.
