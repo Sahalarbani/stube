@@ -92,7 +92,23 @@ object FeedCache {
                 )
             }
             context.getSharedPreferences(PREFS, Context.MODE_PRIVATE)
-                .edit().putString(key, array.toString()).apply()
+                .edit()
+                .putString(key, array.toString())
+                // Stempel umur: cache trending antrean hanya dipakai
+                // bila umurnya di bawah batas (QueueLimits, 3 jam).
+                .putLong(key + "_at", System.currentTimeMillis())
+                .apply()
+        }
+    }
+
+    /** Umur cache dalam ms; null bila belum pernah disimpan. */
+    fun ageMs(context: Context, key: String): Long? {
+        val at = context.getSharedPreferences(PREFS, Context.MODE_PRIVATE)
+            .getLong(key + "_at", 0L)
+        return if (at <= 0L) {
+            null
+        } else {
+            System.currentTimeMillis() - at
         }
     }
 

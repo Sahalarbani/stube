@@ -259,3 +259,35 @@
   endpoint releases/latest TIDAK diubah agar updater v0.8.1 di
   HP user tetap bisa menerima v0.8.3. Unit test UpdaterTest
   (parse/asset prefix/isNewer; org.json testImplementation).
+- v0.9.0 Bagian 1 (2026-12-23): Berikutnya antrean campuran
+  (rancangan user+Pablo+roxmax). Ranker MURNI terpisah di
+  QueueRanker.kt (tanpa Android/player, unit-test JVM), adapter
+  tipis di MainActivity. Satu kolam kandidat related sekarang +
+  related 2-3 video terakhir selesai + personal cache lokal
+  (instan) + trending cache maks 3 jam, dinilai satu ranker:
+  kedekatan video sekarang terbesar, selera personal, bonus
+  kecil trending. Chip Nyambung/Campuran/Untukmu di header
+  Berikutnya, default Campuran, pilihan persisten
+  (stube_player.queue_mode), ganti chip = rerank tanpa beku.
+  Aturan tampil (12): varian lagu sekarang tidak di 5 pertama +
+  maks 1 seluruh antrean, maks 2 channel/artis/topik, sudah
+  ditonton + Tidak tertarik dibuang (Tidak tertarik tidak
+  pernah dilonggarkan termasuk reserve/frozen/manual).
+  Reserve tersembunyi 20 untuk autoplay; pelonggaran bertingkat
+  hanya reserve saat terdesak: channel -> artis/topik -> varian.
+  Prefetch latar saat video mulai: provisional dari daftar/cache
+  yang ada tampil dulu, sumber jaringan (timeout 25 dtk/sumber,
+  total 30 dtk) memperbarui ekor saja, 2 teratas beku. Ranking
+  Dispatchers.Default, DB IO (ANR v0.8.0 jangan terulang;
+  benchmark test 300 kandidat < 100 ms). Sinyal sesi memori
+  saja: skip <15 dtk negatif kuat cluster/channel sesi ini,
+  tonton >80% positif + benih related; tidak ditulis ke DB
+  permanen. Semua sumber gagal + kosong = pemberitahuan jujur
+  + Coba lagi di header Berikutnya. Part 1 vs Part 2 bukan
+  varian sama. Antrean manual/playlist di ranker tidak
+  di-rerank (belum ada UI playlist manual). videoIdOf regex
+  sekarang dikompilasi sekali. Firebase tetap wishlist ditunda,
+  login WebView tetap, asset STube- tetap.
+  Status bukti lama: Beranda jaringan lambat v0.8.2 + in-app
+  update v0.8.3 tinggal dibuktikan di HP (user sudah update,
+  player jalan di screenshot 16:38; belum bukti tuntas).

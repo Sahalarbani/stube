@@ -1,0 +1,505 @@
+package com.arbdevai.stube
+
+import org.junit.Assert.assertEquals
+import org.junit.Assert.assertFalse
+import org.junit.Assert.assertNull
+import org.junit.Assert.assertTrue
+import org.junit.Test
+
+/**
+ * Kriteria antrean campuran v0.9.0 (rancangan user+Pablo+roxmax).
+ * Ranker murni: semua test jalan di JVM tanpa Android/player.
+ */
+class QueueRankerTest {
+
+    private val now = 1_700_000_000_000L
+    private var seq = 0
+
+    private fun item(
+        title: String,
+        uploader: String,
+        id: String = "vid%08d".format(seq++)
+    ) = VideoItem(
+        url = "https://www.youtube.com/watch?v=$id",
+        title = title,
+        uploader = uploader,
+        durationSec = 300,
+        viewCount = 1000,
+        thumbnail = null
+    )
+
+    private fun record(id: String, title: String, uploader: String) =
+        WatchRecord(
+            videoId = id,
+            url = "https://www.youtube.com/watch?v=$id",
+            title = title,
+            uploader = uploader,
+            thumbnail = null,
+            durationSec = 300,
+            lastPositionMs = 0,
+            totalWatchedSec = 280,
+            playCount = 1,
+            completedCount = 1,
+            skipCount = 0,
+            lastWatchedAt = now,
+            updatedAt = now,
+            dirty = true
+        )
+
+    private fun coldProfile() =
+        buildTasteProfile(emptyList(), emptyList(), now)
+
+    private fun slankProfile() = buildTasteProfile(
+        listOf(
+            record("aaaaaaaaaaa", "Slank - Terlalu Manis", "Slank"),
+            record("bbbbbbbbbbb", "Slank - Ku Tak Bisa", "Slank")
+        ),
+        emptyList(), now
+    )
+
+    private fun diverseOthers(count: Int): List<VideoItem> {
+        val titles = listOf(
+            "Slank - Terlalu Manis Lirik" to "Slank",
+            "Iwan Fals - Bento Lirik" to "Iwan Fals",
+            "Dewa 19 - Kangen Lirik" to "Dewa 19",
+            "Padi - Kasih Tak Sampai" to "Padi",
+            "Sheila On 7 - Dan Lirik" to "Sheila On 7",
+            "Peterpan - Ada Apa Denganmu" to "Peterpan",
+            "Ungu - Demi Waktu Lirik" to "Ungu",
+            "ST12 - Puspa Lirik" to "ST12",
+            "Wali - Cari Jodoh Lirik" to "Wali",
+            "Armada - Mau Dibawa Kemana" to "Armada",
+            "Hijau Daun - Suara Ku Berharap" to "Hijau Daun",
+            "Vierra - Dengarkan Curhatku" to "Vierra",
+            "Kangen Band - Yolanda" to "Kangen Band",
+            "Radja - Jujur Lirik" to "Radja",
+            "Samsons - Kenangan Terindah" to "Samsons",
+            "Geisha - Lumpuhkan Ingatanku" to "Geisha",
+            "Lyla - Magic Lirik" to "Lyla",
+            "Drive - Bersama Bintang" to "Drive"
+        )
+        return titles.take(count).map { (title, channel) ->
+            item(title, channel)
+        }
+    }
+
+    // Kriteria roxmax 1: contoh nyata SAMPAI MENUTUP MATA.
+    @Test
+    fun varianSampaiMenutupMataTidakMemenuhiBerikutnya() {
+        val current = item(
+            "DJ SAMPAI MENUTUP MATA - ACHA SEPTRIASA " +
+                "(BOOTLEG REMIX) VIRAL TIKTOK",
+            "DJ Channel Awal"
+        )
+        val variants = listOf(
+            item(
+                "FUNKOT SAMPAI MENUTUP MATA - ACHA SEPTRIASA VIRAL",
+                "Channel Funkot Satu"
+            ),
+            item(
+                "DJ SAMPAI MENUTUP MATA (BOOTLEG REMIX) TIKTOK",
+                "Channel Remix Dua"
+            ),
+            item(
+                "SAMPAI MENUTUP MATA ACHA SEPTRIASA SLOW BASS",
+                "Channel Slow Tiga"
+            ),
+            item(
+                "DJ FUNKOT SAMPAI MENUTUP MATA FULL BASS HOREG",
+                "Channel Horeg Empat"
+            ),
+            item(
+                "BREAKBEAT SAMPAI MENUTUP MATA ACHA SEPTRIASA",
+                "Channel Breakbeat Lima"
+            ),
+            item(
+                "DJ SAMPAI MENUTUP MATA JEDAG JEDUG VIRAL FYP",
+                "Channel Jedug Enam"
+            )
+        )
+        // Varian justru related teratas (kasus nyata screenshot).
+        val pool = buildCandidatePool(
+            related = variants + diverseOthers(15)
+        )
+        val result = rankQueue(
+            pool, QueueContext(current, coldProfile())
+        )
+        val variantUrls = variants.map { it.url }.toSet()
+        val inPlayback = result.playbackOrder
+            .filter { it.url in variantUrls }
+        assertTrue(
+            "varian maks 1 seluruh antrean, dapat ${inPlayback.size}",
+            inPlayback.size <= 1
+        )
+        val firstFive = result.playbackOrder.take(5)
+        assertTrue(
+            "varian tidak boleh di 5 pertama: " +
+                firstFive.map { it.title },
+            firstFive.none { it.url in variantUrls }
+        )
+        assertTrue(
+            "daftar tampil harus terisi lagu lain",
+            result.display.size >= 10
+        )
+    }
+
+    // Kriteria roxmax 2: satu sumber gagal, sumber lain mengisi.
+    @Test
+    fun antreanTetapTerisiSaatSatuSumberGagal() {
+        val current = item("Dewa 19 - Kangen", "Dewa 19")
+        // Related gagal/kosong: personal + trending mengisi.
+        val noRelated = rankQueue(
+            buildCandidatePool(
+                related = emptyList(),
+                personal = diverseOthers(8),
+                trending = diverseOthers(6)
+            ),
+            QueueContext(current, slankProfile())
+        )
+        assertTrue(noRelated.display.isNotEmpty())
+        // Personal/trending gagal: related saja mengisi (cold start).
+        val onlyRelated = rankQueue(
+            buildCandidatePool(related = diverseOthers(10)),
+            QueueContext(current, coldProfile())
+        )
+        assertTrue(onlyRelated.display.size >= 8)
+    }
+
+    // Kriteria roxmax 3 + kritik 2: teratas beku saat rerank ekor.
+    @Test
+    fun posisiTeratasBekuSaatRerankEkor() {
+        val current = item("Dewa 19 - Kangen", "Dewa 19")
+        val provisional = rankQueue(
+            buildCandidatePool(list = diverseOthers(12)),
+            QueueContext(current, coldProfile())
+        )
+        val frozen = provisional.display.take(QueueLimits.FROZEN_TOP)
+        assertEquals(2, frozen.size)
+        // Sumber jaringan datang membawa kandidat super nyambung
+        // yang tanpa pembekuan akan merebut posisi pertama.
+        val superRelated = item("Dewa 19 - Pupus Lirik", "Dewa 19")
+        val reranked = rankQueue(
+            buildCandidatePool(
+                related = listOf(superRelated) + diverseOthers(12),
+                list = diverseOthers(12)
+            ),
+            QueueContext(current, coldProfile(), frozenTop = frozen)
+        )
+        assertEquals(
+            frozen.map { it.url },
+            reranked.display.take(2).map { it.url }
+        )
+        // Ekor boleh berubah: kandidat baru masuk sesudah yang beku.
+        assertTrue(
+            reranked.playbackOrder.drop(2)
+                .any { it.url == superRelated.url }
+        )
+    }
+
+    // Kriteria roxmax 4: tidak tertarik tidak pernah, termasuk
+    // pelonggaran bertingkat, reserve, dan teratas beku.
+    @Test
+    fun tidakTertarikTidakPernahLolos() {
+        val current = item("Dewa 19 - Kangen", "Dewa 19")
+        val banned = item("Judul Terlarang Sekali", "Channel X")
+        val profile = buildTasteProfile(
+            emptyList(), emptyList(), now,
+            notInterested = listOf(
+                NotInterestedRecord(
+                    videoId = videoIdOf(banned.url)!!,
+                    title = banned.title,
+                    uploader = banned.uploader,
+                    createdAt = now
+                )
+            )
+        )
+        // Kolam miskin: semua satu channel (memaksa pelonggaran)
+        // + video terlarang sebagai related teratas.
+        val sameChannel = (1..15).map {
+            item("Artis$it - Lagu Unik Nomor$it", "Channel Sama")
+        }
+        val result = rankQueue(
+            buildCandidatePool(related = listOf(banned) + sameChannel),
+            QueueContext(
+                current, profile, frozenTop = listOf(banned)
+            )
+        )
+        assertTrue(result.playbackOrder.none { it.url == banned.url })
+        assertTrue(result.reserve.isNotEmpty())
+    }
+
+    // Kriteria roxmax 5: autoplay tidak berhenti saat tampil habis.
+    @Test
+    fun reserveDipakaiSaatTampilHabis() {
+        val current = item("Dewa 19 - Kangen", "Dewa 19")
+        val sameChannel = (1..15).map {
+            item("Artis$it - Lagu Unik Nomor$it", "Channel Sama")
+        }
+        val result = rankQueue(
+            buildCandidatePool(related = sameChannel),
+            QueueContext(current, coldProfile())
+        )
+        // Tampil bersih: maks 2 channel sama. Sisanya reserve
+        // lewat pelonggaran bertingkat, bukan mengotori tampil.
+        assertEquals(2, result.display.size)
+        assertTrue(result.reserve.isNotEmpty())
+        assertTrue(result.reserveRelaxation >= 1)
+        assertEquals(
+            result.display.size + result.reserve.size,
+            result.playbackOrder.size
+        )
+        // Tampil habis dikonsumsi autoplay -> reserve yang jalan.
+        val drained = QueueResult(emptyList(), result.reserve)
+        assertEquals(result.reserve.first(), drained.nextUp())
+    }
+
+    @Test
+    fun pelonggaranVarianTerakhirHanyaDiReserve() {
+        val current = item(
+            "DJ SAMPAI MENUTUP MATA - ACHA SEPTRIASA VIRAL",
+            "Channel Awal"
+        )
+        val variants = listOf(
+            item("FUNKOT SAMPAI MENUTUP MATA VIRAL", "Channel Satu"),
+            item("DJ SAMPAI MENUTUP MATA SLOW BASS", "Channel Dua"),
+            item("SAMPAI MENUTUP MATA ACHA SEPTRIASA", "Channel Tiga")
+        )
+        val result = rankQueue(
+            buildCandidatePool(
+                related = variants + diverseOthers(2)
+            ),
+            QueueContext(current, coldProfile())
+        )
+        // Tampil hanya lagu lain; varian tidak diam-diam mengisi.
+        assertTrue(
+            result.display.none { v ->
+                variants.any { it.url == v.url }
+            }
+        )
+        // Terdesak: reserve mengambil varian (tingkat terakhir)
+        // agar autoplay tidak berhenti total.
+        assertTrue(result.reserve.isNotEmpty())
+        assertEquals(3, result.reserveRelaxation)
+    }
+
+    @Test
+    fun maksDuaPerChannelDanArtisDiTampil() {
+        val current = item("Dewa 19 - Kangen", "Dewa 19")
+        val slankMany = (1..8).map {
+            item("Slank - Lagu Berbeda Kata$it", "Slank")
+        }
+        val result = rankQueue(
+            buildCandidatePool(
+                related = slankMany + diverseOthers(10)
+            ),
+            QueueContext(current, slankProfile())
+        )
+        assertTrue(
+            result.display.count { it.uploader == "Slank" } <= 2
+        )
+    }
+
+    @Test
+    fun idSamaTidakDobelDanVideoSekarangTidakMasukAntrean() {
+        val current = item("Dewa 19 - Kangen", "Dewa 19")
+        val dup = item("Slank - Virus", "Slank")
+        val pool = buildCandidatePool(
+            related = listOf(current, dup),
+            personal = listOf(dup.copy(title = "Slank - Virus Lirik")),
+            trending = listOf(current)
+        )
+        val result = rankQueue(
+            pool, QueueContext(current, coldProfile())
+        )
+        assertEquals(1, result.playbackOrder.size)
+        assertEquals(dup.url, result.playbackOrder.first().url)
+    }
+
+    @Test
+    fun sudahDitontonDibuang() {
+        val current = item("Dewa 19 - Kangen", "Dewa 19")
+        val watched = item(
+            "Slank - Terlalu Manis", "Slank", id = "aaaaaaaaaaa"
+        )
+        val result = rankQueue(
+            buildCandidatePool(
+                related = listOf(watched) + diverseOthers(6)
+            ),
+            QueueContext(current, slankProfile())
+        )
+        assertTrue(result.playbackOrder.none { it.url == watched.url })
+    }
+
+    // Chip: tersimpan (key bolak-balik) + benar-benar mengubah urutan.
+    @Test
+    fun chipMengubahBobotDanUrutan() {
+        for (mode in QueueMode.entries) {
+            assertEquals(mode, QueueMode.fromKey(mode.key))
+        }
+        assertEquals(QueueMode.MIXED, QueueMode.fromKey(null))
+        assertEquals(QueueMode.MIXED, QueueMode.fromKey("ngawur"))
+
+        val current = item("Dewa 19 - Kangen", "Dewa 19")
+        val relatedPick = item("Dewa 19 - Pupus", "Dewa 19")
+        val personalPick = item("Slank - Virus", "Slank")
+        val pool = buildCandidatePool(
+            related = listOf(relatedPick),
+            personal = listOf(personalPick)
+        )
+        val connected = rankQueue(
+            pool,
+            QueueContext(
+                current, slankProfile(), mode = QueueMode.CONNECTED
+            )
+        )
+        val forYou = rankQueue(
+            pool,
+            QueueContext(
+                current, slankProfile(), mode = QueueMode.FOR_YOU
+            )
+        )
+        assertEquals(relatedPick.url, connected.display.first().url)
+        assertEquals(personalPick.url, forYou.display.first().url)
+        // Bobot Campuran: kedekatan+related terbesar, trending kecil.
+        val mixed = QueueMode.MIXED.weights
+        assertTrue(mixed.related + mixed.closeness > mixed.personal)
+        assertTrue(mixed.personal > mixed.trending)
+    }
+
+    @Test
+    fun antreanManualTidakDiRerank() {
+        val current = item("Dewa 19 - Kangen", "Dewa 19")
+        val manual = diverseOthers(15).reversed()
+        val result = rankQueue(
+            buildCandidatePool(related = diverseOthers(5)),
+            QueueContext(
+                current, slankProfile(), manualOrder = manual
+            )
+        )
+        assertEquals(
+            manual.take(QueueLimits.DISPLAY_SIZE).map { it.url },
+            result.display.map { it.url }
+        )
+        assertEquals(
+            manual.drop(QueueLimits.DISPLAY_SIZE).map { it.url },
+            result.reserve.map { it.url }
+        )
+    }
+
+    @Test
+    fun semuaSumberGagalKosongJujur() {
+        val current = item("Dewa 19 - Kangen", "Dewa 19")
+        val result = rankQueue(
+            buildCandidatePool(),
+            QueueContext(current, coldProfile())
+        )
+        assertTrue(result.display.isEmpty())
+        assertTrue(result.reserve.isEmpty())
+        assertNull(result.nextUp())
+    }
+
+    @Test
+    fun partSatuVsPartDuaBukanVarianSama() {
+        assertFalse(
+            isVariantOf(
+                "Cerita Horor Gunung Salak Part 2",
+                "Cerita Horor Gunung Salak Part 1"
+            )
+        )
+        assertTrue(
+            isVariantOf(
+                "DJ SAMPAI MENUTUP MATA FUNKOT",
+                "SAMPAI MENUTUP MATA ACHA SEPTRIASA"
+            )
+        )
+        // Part 2 boleh langsung jadi Berikutnya pertama.
+        val current = item(
+            "Cerita Horor Gunung Salak Part 1", "Channel Horor"
+        )
+        val part2 = item(
+            "Cerita Horor Gunung Salak Part 2", "Channel Horor"
+        )
+        val result = rankQueue(
+            buildCandidatePool(
+                related = listOf(part2) + diverseOthers(6)
+            ),
+            QueueContext(current, coldProfile())
+        )
+        assertEquals(part2.url, result.display.first().url)
+    }
+
+    @Test
+    fun sinyalSesiSkipDanSelesaiTanpaMencemariProfil() {
+        val current = item("Dewa 19 - Kangen", "Dewa 19")
+        val skippedChannelPick = item("Lagu Cluster A", "Channel Skip")
+        val otherPick = item("Lagu Cluster B", "Channel Lain")
+        val pool = buildCandidatePool(
+            related = listOf(skippedChannelPick, otherPick)
+        )
+        val profile = coldProfile()
+        val profileSnapshot = profile.copy()
+        val signals = SessionSignals().recordSkip(
+            item("Video Dibuang Cepat", "Channel Skip"), watchedSec = 5
+        )
+        val afterSkip = rankQueue(
+            pool, QueueContext(current, profile, session = signals)
+        )
+        assertEquals(otherPick.url, afterSkip.display.first().url)
+        // Skip >= 15 detik bukan sinyal negatif kuat.
+        val noSignal = SessionSignals().recordSkip(
+            item("Video Dibuang Cepat", "Channel Skip"), watchedSec = 20
+        )
+        assertTrue(noSignal.skippedChannels.isEmpty())
+        // Tonton > 80% = positif sesi.
+        val boosted = SessionSignals().recordCompletion(
+            item("Video Habis Ditonton", "Channel Lain"),
+            watchedFraction = 0.95
+        )
+        val afterBoost = rankQueue(
+            pool, QueueContext(current, profile, session = boosted)
+        )
+        assertEquals(otherPick.url, afterBoost.display.first().url)
+        // Profil jangka panjang tidak berubah oleh sinyal sesi.
+        assertEquals(profileSnapshot, profile)
+    }
+
+    @Test
+    fun batasUmurCacheTrendingJelas() {
+        assertEquals(
+            3L * 60 * 60 * 1000,
+            QueueLimits.TRENDING_CACHE_MAX_AGE_MS
+        )
+        assertEquals(12, QueueLimits.DISPLAY_SIZE)
+        assertEquals(20, QueueLimits.RESERVE_SIZE)
+        assertEquals(2, QueueLimits.FROZEN_TOP)
+    }
+
+    // Benchmark: ranking tidak boleh berat (ANR v0.8.0 jangan
+    // terulang). 300 kandidat harus jauh di bawah batas freeze;
+    // di aplikasi ranking juga jalan di Dispatchers.Default.
+    @Test
+    fun benchmarkRankingTidakBerat() {
+        val current = item("Dewa 19 - Kangen", "Dewa 19")
+        val many = (1..300).map {
+            item(
+                "Artis$it - Judul Lagu Unik Nomor$it Kata$it",
+                "Channel ${it % 40}"
+            )
+        }
+        val pool = buildCandidatePool(
+            related = many.take(150),
+            personal = many.drop(100).take(150),
+            trending = many.drop(200)
+        )
+        val context = QueueContext(current, slankProfile())
+        repeat(3) { rankQueue(pool, context) }
+        val started = System.nanoTime()
+        val result = rankQueue(pool, context)
+        val elapsedMs = (System.nanoTime() - started) / 1_000_000
+        assertEquals(QueueLimits.DISPLAY_SIZE, result.display.size)
+        assertTrue(
+            "ranking 300 kandidat ${elapsedMs}ms, batas 100ms",
+            elapsedMs < 100
+        )
+    }
+}

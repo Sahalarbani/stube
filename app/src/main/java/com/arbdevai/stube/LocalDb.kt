@@ -107,14 +107,18 @@ data class NotInterestedRecord(
     val createdAt: Long
 )
 
+// Regex dikompilasi SEKALI. Versi lama membangun 3 Regex baru di
+// tiap panggilan; di jalur ranking antrean (ratusan kandidat)
+// itu ikut menyumbang ANR klik v0.8.0.
+private val VideoIdPatterns = listOf(
+    Regex("[?&]v=([A-Za-z0-9_-]{6,})"),
+    Regex("/(?:shorts|live|embed)/([A-Za-z0-9_-]{6,})"),
+    Regex("youtu\\.be/([A-Za-z0-9_-]{6,})")
+)
+
 /** ID video dari URL watch/shorts/live/youtu.be; null bila tidak dikenal. */
 fun videoIdOf(url: String): String? {
-    val patterns = listOf(
-        Regex("[?&]v=([A-Za-z0-9_-]{6,})"),
-        Regex("/(?:shorts|live|embed)/([A-Za-z0-9_-]{6,})"),
-        Regex("youtu\\.be/([A-Za-z0-9_-]{6,})")
-    )
-    for (pattern in patterns) {
+    for (pattern in VideoIdPatterns) {
         pattern.find(url)?.let { return it.groupValues[1] }
     }
     return null

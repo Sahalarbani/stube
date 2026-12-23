@@ -22,3 +22,9 @@ kebenaran, offline); tab Riwayat = riwayat lokal native STube
   Ditunda user 2026-12-23 agar perubahan code tidak kompleks.
   Persiapan: docs/FIREBASE-SYNC.md, firebase/database.rules.json,
   SyncMerge.kt. Belum ada project Firebase STube.
+
+Pembaruan 2026-12-23 (v0.9.0): Berikutnya = antrean campuran
+satu ranker (related + personal lokal + trending cache), chip
+Nyambung/Campuran/Untukmu persisten, daftar tampil pendek
+bersih + reserve autoplay, varian lagu sekarang dijauhi dari
+5 pertama (maks 1), Tidak tertarik tidak pernah muncul lagi.

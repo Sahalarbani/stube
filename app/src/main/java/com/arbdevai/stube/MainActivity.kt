@@ -255,11 +255,45 @@ fun STubeApp() {
     var loadGeneration by remember { mutableStateOf(0) }
     var loadingElapsedSec by remember { mutableStateOf(0L) }
     var opening by remember { mutableStateOf(false) }
-    // Antrean Berikutnya: daftar yang sedang dilihat user saat video
-    // dibuka. Dari tab web antreannya daftar native terakhir, video
-    // web jadi kepala antrean agar next tetap jalan.
+    // Antrean Berikutnya campuran v0.9.0: queue = [video sekarang]
+    // + daftar tampil pendek bersih + reserve tersembunyi autoplay.
+    // Ranker murni di QueueRanker.kt; di sini hanya adapter tipis:
+    // kumpulkan kandidat (related/personal lokal/trending cache),
+    // provisional tampil dulu, ekor diperbarui, 2 teratas beku.
     var queue by remember { mutableStateOf<List<VideoItem>>(emptyList()) }
-    var queueIndex by remember { mutableStateOf(-1) }
+    var queueDisplayCount by remember { mutableStateOf(0) }
+    var currentVideo by remember { mutableStateOf<VideoItem?>(null) }
+    var playHistory by remember {
+        mutableStateOf<List<VideoItem>>(emptyList())
+    }
+    var queueMode by remember {
+        mutableStateOf(
+            QueueMode.fromKey(
+                context.getSharedPreferences(
+                    "stube_player", Context.MODE_PRIVATE
+                ).getString("queue_mode", null)
+            )
+        )
+    }
+    // Sinyal sesi di memori saja, tidak ditulis ke DB permanen.
+    var sessionSignals by remember { mutableStateOf(SessionSignals()) }
+    var recentCompleted by remember {
+        mutableStateOf<List<VideoItem>>(emptyList())
+    }
+    var queueNotice by remember { mutableStateOf<String?>(null) }
+    var queueBuilding by remember { mutableStateOf(false) }
+    var queueJob by remember { mutableStateOf<Job?>(null) }
+    var queueGeneration by remember { mutableStateOf(0) }
+    var queuePoolVersion by remember { mutableStateOf(0) }
+    var queueFrozenTop by remember {
+        mutableStateOf<List<VideoItem>>(emptyList())
+    }
+    var lastQueuePool by remember {
+        mutableStateOf<List<QueueCandidate>>(emptyList())
+    }
+    var lastQueueProfile by remember {
+        mutableStateOf<TasteProfile?>(null)
+    }
     var autoplay by remember {
         mutableStateOf(
             context.getSharedPreferences("stube_player", Context.MODE_PRIVATE)
@@ -410,19 +444,268 @@ fun STubeApp() {
         }
     }
 
+    fun applyQueueResult(video: VideoItem, result: QueueResult) {
+        queue = listOf(video) + result.playbackOrder
+        queueDisplayCount = result.display.size
+        if (result.playbackOrder.isNotEmpty()) queueNotice = null
+    }
+
+    /**
+     * Bangun antrean campuran di latar belakang. Provisional dari
+     * yang sudah ada (daftar yang dilihat + cache personal lokal +
+     * cache trending segar) tampil dulu tanpa jaringan; related
+     * video sekarang + related 2-3 video terakhir yang selesai +
+     * trending (cache maks 3 jam) menyusul memperbarui EKOR saja,
+     * 2 posisi teratas dibekukan begitu tampil. Semua ranking di
+     * Dispatchers.Default, DB di IO: klik tidak pernah freeze
+     * (ANR v0.8.0). Timeout per sumber 25 dtk, total 30 dtk
+     * (nilai realistis jaringan packet-loss user, v0.8.2).
+     */
+    fun startQueueBuild(video: VideoItem, existing: List<VideoItem>) {
+        val generation = ++queueGeneration
+        queueJob?.cancel()
+        queueBuilding = true
+        queueNotice = null
+        queueFrozenTop = emptyList()
+        queueJob = scope.launch {
+          try {
+            val profile = withContext(Dispatchers.IO) {
+                buildTasteProfile(
+                    history = LocalDb.history(200),
+                    searches = LocalDb.searches(50),
+                    nowMs = System.currentTimeMillis(),
+                    impressions = LocalDb.impressions(),
+                    notInterested = LocalDb.notInterested(),
+                    sessionId = sessionId,
+                    nowHour = java.util.Calendar.getInstance()
+                        .get(java.util.Calendar.HOUR_OF_DAY)
+                )
+            }
+            if (generation != queueGeneration) return@launch
+            val personalCache = FeedCache.load(context, "personal")
+            val trendingCache = FeedCache.load(context, "trending")
+            val trendingAge = FeedCache.ageMs(context, "trending")
+            val trendingFresh = if (trendingAge != null &&
+                trendingAge < QueueLimits.TRENDING_CACHE_MAX_AGE_MS
+            ) {
+                trendingCache
+            } else {
+                emptyList()
+            }
+            var relatedPool = emptyList<VideoItem>()
+            var trendingPool = trendingFresh
+            fun currentPool(): List<QueueCandidate> =
+                buildCandidatePool(
+                    related = relatedPool,
+                    personal = personalCache,
+                    trending = trendingPool,
+                    list = existing
+                )
+            val provisionalPool = currentPool()
+            val provisional = withContext(Dispatchers.Default) {
+                rankQueue(
+                    provisionalPool,
+                    QueueContext(
+                        video, profile, queueMode, sessionSignals
+                    )
+                )
+            }
+            if (generation != queueGeneration) return@launch
+            lastQueuePool = provisionalPool
+            lastQueueProfile = profile
+            queueFrozenTop =
+                provisional.display.take(QueueLimits.FROZEN_TOP)
+            applyQueueResult(video, provisional)
+            Log.i(
+                "STubeQueue",
+                "provisional tampil=${provisional.display.size} " +
+                    "reserve=${provisional.reserve.size} " +
+                    "mode=${queueMode.key}"
+            )
+
+            // Sumber jaringan paralel di scope lepas: membatalkan
+            // build tidak menunggu panggilan memblokir selesai;
+            // thread sisa mati oleh callTimeout OkHttp 30 dtk.
+            val sourceScope = CoroutineScope(
+                Dispatchers.IO + SupervisorJob()
+            )
+            suspend fun fetchRelated(url: String): List<VideoItem> =
+                try {
+                    withTimeoutOrNull(FeedTimeouts.SOURCE_MS) {
+                        ExtractorRepo.related(url)
+                    } ?: emptyList()
+                } catch (e: Exception) {
+                    Log.w("STubeQueue", "related gagal: ${e.message}")
+                    emptyList()
+                }
+            val seeds = recentCompleted
+                .filter { it.url != video.url }
+                .take(2)
+            val jobs = mutableListOf<kotlinx.coroutines.Deferred<
+                Pair<String, List<VideoItem>>>>()
+            jobs += sourceScope.async {
+                "related" to fetchRelated(video.url)
+            }
+            for (seed in seeds) {
+                jobs += sourceScope.async {
+                    "seed" to fetchRelated(seed.url)
+                }
+            }
+            if (trendingFresh.isEmpty()) {
+                jobs += sourceScope.async {
+                    val fetched = try {
+                        withTimeoutOrNull(FeedTimeouts.SOURCE_MS) {
+                            ExtractorRepo.trending()
+                        } ?: emptyList()
+                    } catch (e: Exception) {
+                        Log.w(
+                            "STubeQueue",
+                            "trending gagal: ${e.message}"
+                        )
+                        emptyList()
+                    }
+                    if (fetched.isNotEmpty()) {
+                        FeedCache.save(context, "trending", fetched)
+                    }
+                    // Fetch gagal: cache basi tetap lebih baik
+                    // daripada kosong (bonus trending kecil saja).
+                    "trending" to fetched.ifEmpty { trendingCache }
+                }
+            }
+            var remaining = jobs.size
+            fun finishIfDone() {
+                if (remaining > 0) return
+                if (generation != queueGeneration) return
+                queueBuilding = false
+                if (queue.size <= 1) {
+                    // Semua sumber gagal/kosong: jujur + coba lagi,
+                    // bukan skeleton abadi atau error senyap.
+                    queueNotice = "Antrean kosong — related, " +
+                        "personal, dan trending gagal dimuat " +
+                        "(jaringan lambat?)."
+                }
+                Log.i(
+                    "STubeQueue",
+                    "selesai tampil=$queueDisplayCount " +
+                        "total=${queue.size - 1}"
+                )
+            }
+            // Batas total build: provisional yang sudah tampil
+            // tidak pernah ditarik; yang belum datang dibuang.
+            launch {
+                delay(FeedTimeouts.PERSONAL_TOTAL_MS)
+                if (generation == queueGeneration && queueBuilding) {
+                    remaining = 0
+                    finishIfDone()
+                }
+            }
+            for (job in jobs) {
+                launch {
+                    val (kind, items) = try {
+                        job.await()
+                    } catch (e: Exception) {
+                        "gagal" to emptyList()
+                    }
+                    if (generation != queueGeneration) {
+                        return@launch
+                    }
+                    when (kind) {
+                        "related", "seed" ->
+                            relatedPool = relatedPool + items
+                        "trending" -> trendingPool = items
+                    }
+                    remaining--
+                    val pool = currentPool()
+                    lastQueuePool = pool
+                    val version = ++queuePoolVersion
+                    val frozen = queueFrozenTop
+                    val result = withContext(Dispatchers.Default) {
+                        rankQueue(
+                            pool,
+                            QueueContext(
+                                video, profile, queueMode,
+                                sessionSignals, frozenTop = frozen
+                            )
+                        )
+                    }
+                    if (generation == queueGeneration &&
+                        version == queuePoolVersion
+                    ) {
+                        applyQueueResult(video, result)
+                    }
+                    finishIfDone()
+                }
+            }
+          } catch (e: CancellationException) {
+            throw e
+          } catch (e: Exception) {
+            // Build antrean tidak boleh mati senyap meninggalkan
+            // "Menyiapkan antrean…" abadi.
+            Log.w("STubeQueue", "build gagal: ${e.message}")
+            if (generation == queueGeneration) {
+                queueBuilding = false
+                if (queue.size <= 1) {
+                    queueNotice = "Antrean gagal disusun: " +
+                        (e.message ?: "sebab tidak diketahui")
+                }
+            }
+          }
+        }
+    }
+
+    /** Chip berubah = user mengubah: rerank tanpa pembekuan. */
+    fun changeQueueMode(mode: QueueMode) {
+        queueMode = mode
+        context.getSharedPreferences(
+            "stube_player", Context.MODE_PRIVATE
+        ).edit().putString("queue_mode", mode.key).apply()
+        queueFrozenTop = emptyList()
+        val video = currentVideo ?: return
+        val profile = lastQueueProfile ?: return
+        if (lastQueuePool.isEmpty()) return
+        val generation = queueGeneration
+        val version = ++queuePoolVersion
+        val pool = lastQueuePool
+        scope.launch {
+            val result = withContext(Dispatchers.Default) {
+                rankQueue(
+                    pool,
+                    QueueContext(
+                        video, profile, mode, sessionSignals
+                    )
+                )
+            }
+            if (generation == queueGeneration &&
+                version == queuePoolVersion
+            ) {
+                applyQueueResult(video, result)
+                queueFrozenTop =
+                    result.display.take(QueueLimits.FROZEN_TOP)
+            }
+        }
+    }
+
     fun open(
         video: VideoItem,
-        newQueue: List<VideoItem>? = null,
-        newIndex: Int = -1,
-        source: PlaySource = PlaySource.MANUAL
+        source: PlaySource = PlaySource.MANUAL,
+        existing: List<VideoItem> = videos,
+        pushHistory: Boolean = true
     ) {
         if (opening) return
         currentSource = source
         playStartedAt = System.currentTimeMillis()
-        if (newQueue != null) {
-            queue = newQueue
-            queueIndex = newIndex
+        val previous = currentVideo
+        if (pushHistory && previous != null &&
+            previous.url != video.url
+        ) {
+            playHistory = (playHistory + previous).takeLast(20)
         }
+        currentVideo = video
+        queue = listOf(video)
+        queueDisplayCount = 0
+        // Antrean dibangun di latar belakang; membuka video tidak
+        // menunggu ranking/jaringan sama sekali.
+        startQueueBuild(video, existing)
         opening = true
         scope.launch {
             try {
@@ -441,6 +724,23 @@ fun STubeApp() {
                 }
                 PlayerController.play(context, resolved, resumeMs)
                 refreshHistory()
+                if (video.title.isBlank()) {
+                    // Dari WebView judul belum diketahui saat antrean
+                    // mulai dibangun; bangun ulang dengan judul asli
+                    // agar deteksi varian/kedekatan bekerja.
+                    val resolvedItem = VideoItem(
+                        url = resolved.url,
+                        title = resolved.title,
+                        uploader = resolved.uploader,
+                        durationSec = resolved.durationSec,
+                        viewCount = resolved.viewCount,
+                        thumbnail = resolved.thumbnail,
+                        isLive = resolved.isLive,
+                        uploaderAvatar = resolved.uploaderAvatar
+                    )
+                    currentVideo = resolvedItem
+                    startQueueBuild(resolvedItem, existing)
+                }
             } catch (e: Exception) {
                 // Gagal saat player expanded (mis. autoplay berikutnya)
                 // harus terlihat di player, bukan tenggelam di Beranda.
@@ -458,45 +758,35 @@ fun STubeApp() {
         }
     }
 
-    // Antrean Berikutnya disusun di background, TIDAK di main
-    // thread saat klik (ANR 30 dtk terbukti stack user 16:07:
-    // VideoCard click -> diversifyQueue -> Regex.split berulang).
-    fun openDiversified(
-        video: VideoItem,
-        rest: List<VideoItem>,
-        source: PlaySource
-    ) {
-        if (opening) return
-        opening = true
-        scope.launch {
-            val queue = withContext(Dispatchers.Default) {
-                listOf(video) + diversifyQueue(rest)
-            }
-            opening = false
-            open(video, queue, 0, source = source)
-        }
-    }
-
     fun openFromList(video: VideoItem) {
-        val rest = videos.filter { it.url != video.url }
-        openDiversified(video, rest, listSource)
+        open(
+            video, listSource,
+            videos.filter { it.url != video.url }
+        )
     }
 
     fun playNext(autoplay: Boolean = false) {
-        val next = queue.getOrNull(queueIndex + 1) ?: return
+        // Tampil dulu, reserve sesudahnya: autoplay tidak berhenti
+        // hanya karena daftar tampil habis.
+        val next = queue.getOrNull(1) ?: return
         open(
-            next, queue, queueIndex + 1,
+            next,
             source = if (autoplay) {
                 PlaySource.AUTOPLAY
             } else {
                 PlaySource.MANUAL
-            }
+            },
+            existing = queue.drop(2)
         )
     }
 
     fun playPrevious() {
-        val previous = queue.getOrNull(queueIndex - 1) ?: return
-        open(previous, queue, queueIndex - 1)
+        val previous = playHistory.lastOrNull() ?: return
+        playHistory = playHistory.dropLast(1)
+        open(
+            previous, PlaySource.MANUAL,
+            existing = queue.drop(1), pushHistory = false
+        )
     }
 
     // Cegatan watch dari feed WebView: video ID dilempar ke jalur
@@ -510,10 +800,9 @@ fun STubeApp() {
             viewCount = 0,
             thumbnail = null
         )
-        openDiversified(
-            current,
-            videos.filter { it.url != current.url },
-            PlaySource.WEB
+        open(
+            current, PlaySource.WEB,
+            videos.filter { it.url != current.url }
         )
     }
 
@@ -717,6 +1006,15 @@ fun STubeApp() {
     LaunchedEffect(playerState.url) {
         val url = playerState.url
         if (url.isBlank()) return@LaunchedEffect
+        val playingItem = VideoItem(
+            url = url,
+            title = playerState.title,
+            uploader = playerState.uploader,
+            durationSec = playerState.durationMs / 1000,
+            viewCount = playerState.viewCount,
+            thumbnail = playerState.thumbnail,
+            isLive = playerState.isLive
+        )
         var sessionSec = 0L
         var persistedSec = 0L
         var lastKnownPositionMs = -1L
@@ -749,6 +1047,29 @@ fun STubeApp() {
             // Ditinggal sebelum selesai dan belum lama = skip,
             // detik persisnya dicatat (bukan cuma <15 detik).
             val skipped = !completed && sessionSec in 1..39
+            // Sinyal SESI (memori saja, tidak ke DB permanen):
+            // skip < 15 detik negatif kuat cluster/channel sesi
+            // ini; tonton > 80% positif + jadi benih related
+            // antrean berikutnya (2-3 terakhir yang selesai).
+            val durationMs = PlayerController.state.value
+                .takeIf { it.url == url }?.durationMs ?: 0L
+            val fraction = when {
+                completed -> 1.0
+                durationMs > 0 && position > 0 ->
+                    position.toDouble() / durationMs
+                else -> 0.0
+            }
+            if (!completed && sessionSec in 1..14) {
+                sessionSignals =
+                    sessionSignals.recordSkip(playingItem, sessionSec)
+            }
+            if (fraction > 0.8) {
+                sessionSignals = sessionSignals
+                    .recordCompletion(playingItem, fraction)
+                recentCompleted = (listOf(playingItem) +
+                    recentCompleted.filter { it.url != url })
+                    .take(3)
+            }
             val source = currentSource
             val startedAt = playStartedAt
             withContext(NonCancellable + Dispatchers.IO) {
@@ -790,7 +1111,7 @@ fun STubeApp() {
     LaunchedEffect(playerState.ended, playerState.url, autoplay) {
         if (playerState.ended && autoplay &&
             handledEndedUrl != playerState.url &&
-            queueIndex + 1 < queue.size
+            queue.size > 1
         ) {
             handledEndedUrl = playerState.url
             playNext(autoplay = true)
@@ -803,12 +1124,11 @@ fun STubeApp() {
     // prefetch hanya dicatat; open() mencoba lagi + tampilkan sebab.
     val latestPlayerState by rememberUpdatedState(playerState)
     val latestQueue by rememberUpdatedState(queue)
-    val latestQueueIndex by rememberUpdatedState(queueIndex)
     LaunchedEffect(playerState.url, autoplay) {
         if (!autoplay) return@LaunchedEffect
         while (true) {
             val current = latestPlayerState
-            val next = latestQueue.getOrNull(latestQueueIndex + 1)
+            val next = latestQueue.getOrNull(1)
             val remaining = current.durationMs - current.positionMs
             if (next != null && !current.isLive &&
                 current.durationMs > 0 && remaining in 1..30_000 &&
@@ -1122,8 +1442,24 @@ fun STubeApp() {
                                 video = video,
                                 onClick = { openFromList(video) },
                                 onNotInterested = {
-                                    videos = videos.filter {
-                                        it.url != video.url
+                                    videos = videos.filter { item ->
+                                        item.url != video.url
+                                    }
+                                    val queuePos = queue
+                                        .indexOfFirst { item ->
+                                            item.url == video.url
+                                        }
+                                    if (queuePos > 0) {
+                                        queue = queue.filterIndexed {
+                                                index, item ->
+                                            index == 0 ||
+                                                item.url != video.url
+                                        }
+                                        if (queuePos <=
+                                            queueDisplayCount
+                                        ) {
+                                            queueDisplayCount--
+                                        }
                                     }
                                     scope.launch(Dispatchers.IO) {
                                         LocalDb.recordNotInterested(video)
@@ -1149,9 +1485,7 @@ fun STubeApp() {
                             val rest = historyRecords
                                 .map { rec -> rec.toVideoItem() }
                                 .filter { it.url != picked.url }
-                            openDiversified(
-                                picked, rest, PlaySource.HISTORY
-                            )
+                            open(picked, PlaySource.HISTORY, rest)
                         },
                         onDelete = { record ->
                             scope.launch(Dispatchers.IO) {
@@ -1205,13 +1539,26 @@ fun STubeApp() {
             ExpandedPlayer(
                 state = playerState,
                 fullscreen = fullscreen,
-                upNext = queue.drop(queueIndex + 1),
+                // Hanya daftar tampil yang dilihat user; reserve
+                // tersembunyi untuk autoplay.
+                upNext = queue.drop(1).take(queueDisplayCount),
+                queueMode = queueMode,
+                onQueueModeChange = { changeQueueMode(it) },
+                queueNotice = queueNotice,
+                queueBuilding = queueBuilding,
+                onRetryQueue = {
+                    currentVideo?.let { video ->
+                        startQueueBuild(video, queue.drop(1))
+                    }
+                },
                 autoplay = autoplay,
-                hasNext = queueIndex + 1 < queue.size,
-                hasPrevious = queueIndex > 0,
+                hasNext = queue.size > 1,
+                hasPrevious = playHistory.isNotEmpty(),
                 onOpenNext = { video ->
-                    val index = queue.indexOfFirst { it.url == video.url }
-                    open(video, queue, index)
+                    open(
+                        video, PlaySource.MANUAL,
+                        queue.drop(1).filter { it.url != video.url }
+                    )
                 },
                 onNext = { playNext() },
                 onPrevious = { playPrevious() },
@@ -2020,6 +2367,11 @@ fun ExpandedPlayer(
     state: PlayerUiState,
     fullscreen: Boolean,
     upNext: List<VideoItem>,
+    queueMode: QueueMode,
+    onQueueModeChange: (QueueMode) -> Unit,
+    queueNotice: String?,
+    queueBuilding: Boolean,
+    onRetryQueue: () -> Unit,
     autoplay: Boolean,
     hasNext: Boolean,
     hasPrevious: Boolean,
@@ -2580,15 +2932,66 @@ fun ExpandedPlayer(
                         }
                     }
                 }
-                if (upNext.isNotEmpty()) {
-                    item {
-                        Text(
-                            "Berikutnya",
-                            color = Tokens.TextPrimary,
-                            fontSize = Tokens.TextBody,
-                            fontWeight = FontWeight.Bold
-                        )
+                // Header Berikutnya + chip mode antrean campuran.
+                // Chip selalu tampil agar mode bisa diganti walau
+                // antrean sedang dibangun/kosong; pilihan diingat
+                // (SharedPreferences) dan langsung me-rerank.
+                item {
+                    Column {
+                        Row(
+                            verticalAlignment =
+                                Alignment.CenterVertically
+                        ) {
+                            Text(
+                                "Berikutnya",
+                                color = Tokens.TextPrimary,
+                                fontSize = Tokens.TextBody,
+                                fontWeight = FontWeight.Bold,
+                                modifier = Modifier.weight(1f)
+                            )
+                            QueueMode.entries.forEach { mode ->
+                                CategoryChip(
+                                    label = mode.label,
+                                    selected = mode == queueMode
+                                ) { onQueueModeChange(mode) }
+                                Spacer(
+                                    Modifier.width(Tokens.SpaceSm)
+                                )
+                            }
+                        }
+                        if (upNext.isEmpty() && queueBuilding) {
+                            Spacer(Modifier.height(Tokens.SpaceSm))
+                            Text(
+                                "Menyiapkan antrean…",
+                                color = Tokens.TextSecondary,
+                                fontSize = Tokens.TextMeta
+                            )
+                        }
+                        if (upNext.isEmpty() &&
+                            queueNotice != null
+                        ) {
+                            Spacer(Modifier.height(Tokens.SpaceSm))
+                            Row(
+                                verticalAlignment =
+                                    Alignment.CenterVertically
+                            ) {
+                                Text(
+                                    queueNotice,
+                                    color = Tokens.TextSecondary,
+                                    fontSize = Tokens.TextMeta,
+                                    modifier = Modifier.weight(1f)
+                                )
+                                TextButton(onClick = onRetryQueue) {
+                                    Text(
+                                        "Coba lagi",
+                                        color = Tokens.Accent
+                                    )
+                                }
+                            }
+                        }
                     }
+                }
+                if (upNext.isNotEmpty()) {
                     items(upNext, key = { it.url }) { video ->
                         GlassCard(
                             modifier = Modifier
