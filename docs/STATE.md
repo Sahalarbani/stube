@@ -49,3 +49,19 @@
   Log tag STubeWeb hanya host+path / video ID, tanpa query/cookie.
   WebView pause saat player expanded, destroy saat layar ditinggal.
   Player/resolver/media service TIDAK diubah (Bagian 2-4).
+- v0.3.1 (2026-12-23): perbaikan in-app update, keluhan user panel
+  hilang setelah tap Update (dialog ditutup sebelum unduhan mulai,
+  tanpa progres/cek izin install/verifikasi file). Sekarang panel
+  adalah mesin tahap UpdateUiState di Updater.kt: Available ->
+  Downloading (progres persen+MB asli dari stream, tidak bisa ditutup
+  tidak sengaja, Batal membatalkan panggilan jaringan + hapus .part)
+  -> Verifying (ukuran persis sizeBytes, APK terbaca PackageManager,
+  package sama, versionCode lebih baru; gagal = pesan jelas + file
+  rusak dihapus) -> NeedPermission (cek canRequestPackageInstalls,
+  tombol ke pengaturan izin STube, kembali dari pengaturan langsung
+  lanjut installer tanpa unduh ulang via onResume) -> Installing
+  (panel tetap ada, bisa buka pemasang lagi). Failed di panel sama
+  dengan sebab bahasa manusia + Coba lagi (file utuh dipakai lagi,
+  tidak unduh ulang). Semua tahap ter-log tag STubeUpdate.
+  Catatan: updater lama di HP user tidak sembuh sendiri; naik ke
+  v0.3.1 mungkin perlu unduh manual sekali dari link rilis.

@@ -50,6 +50,7 @@ import androidx.compose.material.icons.filled.Search
 import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.Icon
+import androidx.compose.material3.LinearProgressIndicator
 import androidx.compose.material3.IconButton
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Slider
@@ -58,13 +59,17 @@ import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.material3.darkColorScheme
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
+import androidx.compose.runtime.rememberUpdatedState
 import androidx.compose.runtime.setValue
+import androidx.lifecycle.DefaultLifecycleObserver
+import androidx.lifecycle.LifecycleOwner
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
@@ -82,7 +87,9 @@ import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.viewinterop.AndroidView
 import androidx.media3.ui.AspectRatioFrameLayout
 import androidx.media3.ui.PlayerView
+import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.Job
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
@@ -119,6 +126,10 @@ class MainActivity : ComponentActivity() {
     }
 }
 
+/** Ukuran byte asli jadi MB satu desimal untuk panel update. */
+private fun formatMb(bytes: Long): String =
+    String.format(java.util.Locale("id", "ID"), "%.1f MB", bytes / 1_000_000.0)
+
 private data class Category(val label: String, val query: String?)
 
 private val Categories = listOf(
@@ -141,7 +152,8 @@ fun STubeApp() {
     var loading by remember { mutableStateOf(true) }
     var error by remember { mutableStateOf<String?>(null) }
     var opening by remember { mutableStateOf(false) }
-    var update by remember { mutableStateOf<UpdateInfo?>(null) }
+    var update by remember { mutableStateOf<UpdateUiState?>(null) }
+    var updateJob by remember { mutableStateOf<Job?>(null) }
     var fullscreen by remember { mutableStateOf(false) }
     var category by remember { mutableStateOf(Categories.first()) }
     var showWebFeed by remember { mutableStateOf(false) }
@@ -198,9 +210,81 @@ fun STubeApp() {
         load { ExtractorRepo.search(q) }
     }
 
+    // Alur update: panel tidak pernah hilang di tengah jalan. Tap Update
+    // mengubah panel jadi progres unduhan asli, lalu verifikasi, lalu
+    // izin install bila perlu, baru panel pemasang Android. Kegagalan
+    // tahap mana pun tampil di panel yang sama dengan sebabnya.
+    fun tryInstall(info: UpdateInfo, file: java.io.File) {
+        try {
+            if (!Updater.canInstall(context)) {
+                update = UpdateUiState.NeedPermission(info, file)
+                return
+            }
+            Updater.launchInstaller(context, file)
+            update = UpdateUiState.Installing(info, file)
+        } catch (e: Exception) {
+            update = UpdateUiState.Failed(
+                info,
+                (e as? UpdateException)?.message
+                    ?: "Update gagal: ${e.message ?: "sebab tidak diketahui"}",
+                file
+            )
+        }
+    }
+
+    fun startUpdate(info: UpdateInfo, existingFile: java.io.File? = null) {
+        if (updateJob?.isActive == true) return
+        updateJob = scope.launch {
+            var file = existingFile?.takeIf { it.exists() && it.length() > 0 }
+            try {
+                if (file == null) {
+                    update = UpdateUiState.Downloading(info, 0L, info.sizeBytes)
+                    file = Updater.download(context, info) { downloaded, total ->
+                        update = UpdateUiState.Downloading(info, downloaded, total)
+                    }
+                }
+                update = UpdateUiState.Verifying(info, file)
+                Updater.verify(context, info, file)
+                tryInstall(info, file)
+            } catch (e: CancellationException) {
+                update = UpdateUiState.Available(
+                    info,
+                    "Unduhan dibatalkan. Tap Update untuk mengunduh lagi."
+                )
+            } catch (e: Exception) {
+                update = UpdateUiState.Failed(
+                    info,
+                    (e as? UpdateException)?.message
+                        ?: "Update gagal: ${e.message ?: "sebab tidak diketahui"}",
+                    file?.takeIf { it.exists() }
+                )
+            }
+        }
+    }
+
+    // Kembali dari pengaturan izin install: bila izin sudah diberikan,
+    // unduhan yang sudah ada langsung lanjut ke installer tanpa
+    // mengunduh ulang.
+    val currentUpdate by rememberUpdatedState(update)
+    DisposableEffect(context) {
+        val activity = context as? ComponentActivity
+        val observer = object : DefaultLifecycleObserver {
+            override fun onResume(owner: LifecycleOwner) {
+                val state = currentUpdate
+                if (state is UpdateUiState.NeedPermission &&
+                    Updater.canInstall(context)
+                ) {
+                    tryInstall(state.info, state.file)
+                }
+            }
+        }
+        activity?.lifecycle?.addObserver(observer)
+        onDispose { activity?.lifecycle?.removeObserver(observer) }
+    }
+
     LaunchedEffect(Unit) {
         load { ExtractorRepo.trending() }
-        update = Updater.check()
+        Updater.check()?.let { update = UpdateUiState.Available(it) }
     }
 
     // Posisi player diperbarui berkala untuk slider dan miniplayer.
@@ -427,30 +511,125 @@ fun STubeApp() {
         )
     }
 
-    update?.let { info ->
+    update?.let { state ->
+        val info = state.info
+        // Selama unduh/verifikasi panel tidak bisa ditutup tidak
+        // sengaja (tap luar / tombol back); hanya Batal yang menghentikan.
+        val busy = state is UpdateUiState.Downloading ||
+            state is UpdateUiState.Verifying
         AlertDialog(
-            onDismissRequest = { update = null },
+            onDismissRequest = { if (!busy) update = null },
             title = { Text("Update STube ${info.version}") },
             text = {
-                Text(
-                    "Versi baru tersedia (${info.sizeBytes / 1_000_000} MB). " +
-                        "Unduh dan pasang sekarang?"
-                )
+                Column {
+                    when (state) {
+                        is UpdateUiState.Available -> Text(
+                            state.note ?: (
+                                "Versi baru tersedia " +
+                                    "(${formatMb(info.sizeBytes)}). " +
+                                    "Unduh dan pasang sekarang?"
+                                )
+                        )
+                        is UpdateUiState.Downloading -> {
+                            val percent = if (state.totalBytes > 0) {
+                                (state.downloadedBytes * 100 / state.totalBytes)
+                                    .toInt().coerceIn(0, 100)
+                            } else {
+                                0
+                            }
+                            Text(
+                                "Mengunduh update... $percent% " +
+                                    "(${formatMb(state.downloadedBytes)} dari " +
+                                    "${formatMb(state.totalBytes)})"
+                            )
+                            Spacer(modifier = Modifier.height(Tokens.SpaceMd))
+                            LinearProgressIndicator(
+                                progress = {
+                                    if (state.totalBytes > 0) {
+                                        (state.downloadedBytes.toFloat() /
+                                            state.totalBytes).coerceIn(0f, 1f)
+                                    } else {
+                                        0f
+                                    }
+                                },
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .height(Tokens.ProgressHeight),
+                                color = Tokens.Accent,
+                                trackColor = Tokens.TrackInactive
+                            )
+                        }
+                        is UpdateUiState.Verifying -> Text(
+                            "Unduhan selesai. Memeriksa file update " +
+                                "sebelum dipasang..."
+                        )
+                        is UpdateUiState.NeedPermission -> Text(
+                            "Unduhan selesai dan file terverifikasi. " +
+                                "Android butuh izin khusus agar STube boleh " +
+                                "memasang update. Tap tombol di bawah, " +
+                                "izinkan \"Install aplikasi tidak dikenal\" " +
+                                "untuk STube, lalu kembali ke sini — " +
+                                "pemasangan lanjut sendiri tanpa unduh ulang."
+                        )
+                        is UpdateUiState.Installing -> Text(
+                            "Panel pemasang Android sudah dibuka. " +
+                                "Selesaikan pemasangan di panel itu. " +
+                                "Kalau panelnya tidak muncul atau kamu " +
+                                "membatalkannya, tap \"Buka pemasang lagi\"."
+                        )
+                        is UpdateUiState.Failed -> Text(state.message)
+                    }
+                }
             },
             confirmButton = {
-                TextButton(onClick = {
-                    update = null
-                    scope.launch {
-                        try {
-                            Updater.downloadAndInstall(context, info)
-                        } catch (e: Exception) {
-                            error = "Update gagal: ${e.message}"
+                when (state) {
+                    is UpdateUiState.Available -> TextButton(
+                        onClick = { startUpdate(info) }
+                    ) { Text("Update") }
+                    is UpdateUiState.Downloading -> TextButton(
+                        onClick = { updateJob?.cancel() }
+                    ) { Text("Batal") }
+                    is UpdateUiState.Verifying -> TextButton(
+                        onClick = {},
+                        enabled = false
+                    ) { Text("Memeriksa...") }
+                    is UpdateUiState.NeedPermission -> TextButton(
+                        onClick = {
+                            try {
+                                Updater.openInstallSettings(context)
+                            } catch (e: Exception) {
+                                update = UpdateUiState.Failed(
+                                    info,
+                                    (e as? UpdateException)?.message
+                                        ?: "Pengaturan izin gagal dibuka.",
+                                    state.file
+                                )
+                            }
                         }
-                    }
-                }) { Text("Update") }
+                    ) { Text("Buka pengaturan izin") }
+                    is UpdateUiState.Installing -> TextButton(
+                        onClick = { tryInstall(info, state.file) }
+                    ) { Text("Buka pemasang lagi") }
+                    is UpdateUiState.Failed -> TextButton(
+                        onClick = { startUpdate(info, state.file) }
+                    ) { Text("Coba lagi") }
+                }
             },
             dismissButton = {
-                TextButton(onClick = { update = null }) { Text("Nanti") }
+                when (state) {
+                    is UpdateUiState.Available -> TextButton(
+                        onClick = { update = null }
+                    ) { Text("Nanti") }
+                    is UpdateUiState.Downloading,
+                    is UpdateUiState.Verifying -> Unit
+                    is UpdateUiState.NeedPermission -> TextButton(
+                        onClick = { update = null }
+                    ) { Text("Nanti") }
+                    is UpdateUiState.Installing,
+                    is UpdateUiState.Failed -> TextButton(
+                        onClick = { update = null }
+                    ) { Text("Tutup") }
+                }
             }
         )
     }
