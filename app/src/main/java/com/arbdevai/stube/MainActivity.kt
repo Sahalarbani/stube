@@ -144,6 +144,7 @@ fun STubeApp() {
     var update by remember { mutableStateOf<UpdateInfo?>(null) }
     var fullscreen by remember { mutableStateOf(false) }
     var category by remember { mutableStateOf(Categories.first()) }
+    var showWebFeed by remember { mutableStateOf(false) }
 
     fun load(block: suspend () -> List<VideoItem>) {
         loading = true
@@ -174,9 +175,25 @@ fun STubeApp() {
         }
     }
 
+    // Cegatan watch dari feed WebView: video ID dilempar ke jalur
+    // native yang sama dengan tap kartu beranda.
+    fun openVideoId(videoId: String) {
+        open(
+            VideoItem(
+                url = "https://www.youtube.com/watch?v=$videoId",
+                title = "",
+                uploader = "",
+                durationSec = 0,
+                viewCount = 0,
+                thumbnail = null
+            )
+        )
+    }
+
     fun submitSearch() {
         val q = query.trim()
         if (q.isBlank()) return
+        showWebFeed = false
         category = Categories.first()
         load { ExtractorRepo.search(q) }
     }
@@ -235,6 +252,7 @@ fun STubeApp() {
                         onSearch = { submitSearch() },
                         onClear = {
                             query = ""
+                            showWebFeed = false
                             category = Categories.first()
                             load { ExtractorRepo.trending() }
                         },
@@ -245,11 +263,20 @@ fun STubeApp() {
                     contentPadding = PaddingValues(horizontal = Tokens.ScreenMargin),
                     horizontalArrangement = Arrangement.spacedBy(Tokens.SpaceSm)
                 ) {
+                    item {
+                        CategoryChip(
+                            label = "Saran",
+                            selected = showWebFeed
+                        ) {
+                            showWebFeed = true
+                        }
+                    }
                     items(Categories, key = { it.label }) { item ->
                         CategoryChip(
                             label = item.label,
-                            selected = item == category
+                            selected = !showWebFeed && item == category
                         ) {
+                            showWebFeed = false
                             category = item
                             query = ""
                             val q = item.query
@@ -265,7 +292,17 @@ fun STubeApp() {
             }
 
             Box(modifier = Modifier.weight(1f)) {
+                if (showWebFeed) {
+                    WebFeedScreen(
+                        paused = playerState.mode == PlayerMode.EXPANDED,
+                        backEnabled = playerState.mode != PlayerMode.EXPANDED,
+                        onWatchVideo = { openVideoId(it) },
+                        onExit = { showWebFeed = false },
+                        modifier = Modifier.fillMaxSize()
+                    )
+                }
                 when {
+                    showWebFeed -> Unit
                     loading -> SkeletonList()
                     error != null -> Column(
                         modifier = Modifier
@@ -375,6 +412,19 @@ fun STubeApp() {
                 onClose = { PlayerController.stop(context) }
             )
         }
+    }
+
+    // Error membuka video dari feed WebView harus tetap terlihat;
+    // daftar native sedang tertutup layar Saran.
+    if (showWebFeed && error != null) {
+        AlertDialog(
+            onDismissRequest = { error = null },
+            title = { Text("Gagal membuka video") },
+            text = { Text(error ?: "") },
+            confirmButton = {
+                TextButton(onClick = { error = null }) { Text("Tutup") }
+            }
+        )
     }
 
     update?.let { info ->

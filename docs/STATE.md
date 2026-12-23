@@ -33,3 +33,19 @@
   (teks + swoosh utuh di mask circle/squircle, terverifikasi contact
   sheet), background hitam pekat, monochrome siluet threshold dari
   master (negative space slot glyph terjaga).
+- Arsitektur dikunci user 2026-12-23: HYBRID WEBVIEW (login opsional,
+  hanya saran personal + history; tanpa login tetap jalan penuh).
+  Tanpa Gecko/Firebase/token kode. Lapisan feed terpisah di
+  WebFeed.kt agar kelak bisa diganti tanpa menyentuh player.
+- v0.3.0 Bagian 1: chip "Saran" membuka WebView m.youtube.com
+  (UA bersih tanpa "; wv", cookie pihak ketiga, popup OAuth di dalam,
+  sesi persisten cookie flush, back = mundur di WebView dulu).
+  Cegat watch 3 lapis: script penangkap klik (SPA dicegat sebelum
+  navigasi, jembatan JS satu method ID tervalidasi), 
+  shouldOverrideUrlLoading, fallback onPageStarted +
+  doUpdateVisitedHistory (pushState SPA) dengan stopLoading+goBack.
+  Video ID dilempar ke ExtractorRepo.resolve + PlayerController.play
+  yang sudah ada; anti dobel WatchGate 3 detik + guard opening.
+  Log tag STubeWeb hanya host+path / video ID, tanpa query/cookie.
+  WebView pause saat player expanded, destroy saat layar ditinggal.
+  Player/resolver/media service TIDAK diubah (Bagian 2-4).
