@@ -1010,3 +1010,8 @@
   berulang tidak meracuni penalti ignored; append reserve
   yang benar-benar di-scroll mencatat impresi sesi itu juga.
   Test reserve ditambah (20+40=60 tanpa duplikat).
+  Vonis roxmax B: boleh branch CI. Dua syarat merge sudah
+  ada di code (paket ringkasan melewatkannya): tampil awal
+  20 + append reserve 20 saat scroll dekat bawah sampai
+  pool habis (bukan regresi scroll), impresi sekali per
+  video per sesi (recordImpressionsOncePerSession).
