@@ -758,3 +758,37 @@
   sekarang. Pembekuan teratas hanya sesudah related
   asli tiba, bukan hasil pencarian. Test tenggat retry
   ditambah. Phone-proof BELUM.
+- v0.10.0 DASH TAHAP 2 (vonis roxmax lolos branch CI, 3 konfirmasi diterapkan) (paket review roxmax
+  wajib sebelum push: ~/workspace/stube/review/
+  stube-v0100-dash2.txt). media3-exoplayer-dash 1.11.2,
+  DashMediaSource MPD segar sideloaded (DashManifestParser +
+  createMediaSource(manifest,item), API exact source artefak
+  resmi dl.google.com diverifikasi sebelum code), VOD eligible
+  saja (adaptive tahap 1), live/post-live/OTF progressive kini.
+  MPD semua rep, cap ditegakkan DefaultTrackSelector
+  TrackSelectionParameters maxVideoSize: Auto adaptif cap
+  resolve+cap sesi, manual MAKSIMUM bukan kunci (720 boleh
+  turun bawah), ganti kualitas DASH tanpa setMediaItem/buffer
+  reset, label pill kualitas AKTUAL dari track terpilih
+  (onTracksChanged -> session extras). Auto buffering lama di
+  DASH = turun cap selector saja + cap sesi, tanpa re-resolve.
+  Fallback progressive/resolver SEKALI per video posisi
+  dipertahankan tidak loop: 403/404/410 tangga resolver
+  progressive, error non-transient lain fallback sekali
+  (PlaybackPolicy.shouldFallbackFromDash + test), transient
+  retry biasa DASH dipertahankan, parse MPD gagal fallback
+  progressive di factory. DASH tidak menyembuhkan 403/
+  PoToken/SABR. Test baru belum jalan lokal, branch CI
+  sesudah vonis roxmax. Phone-proof BELUM: Auto turun tanpa
+  buffer reset, manual 720-360-720 mulus, seek/pause/
+  background/panel, 403 fallback sekali, segmen kecil di
+  WiFi packet-loss tidak lebih buruk dari progressive.
+  Konfirmasi roxmax: startRecovery semua langkah termasuk
+  FRESH_SAME useDash=false eksplisit (recoveryUseDash +
+  test, anti-loop DASH); dashFallbackDone reset URL
+  berubah / item DASH baru eksplisit putar ulang video sama
+  / stop (item progressive hasil fallback tidak mereset,
+  shouldResetDashFallback + test); cap Auto satu rumus
+  autoCapForResolve untuk UI/setAutoQuality/transisi
+  antrean (cap resolve dibatasi cap sesi meluruh, kembali
+  Auto tidak melampaui bukti jaringan).

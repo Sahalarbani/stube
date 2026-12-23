@@ -3228,7 +3228,14 @@ fun ExpandedPlayer(
                         verticalAlignment = Alignment.CenterVertically
                     ) {
                         Text(
-                            state.quality?.label ?: "Kualitas",
+                            // Label AKTUAL: DASH manual 720
+                            // boleh sedang memutar 360 saat
+                            // jaringan seret, pill jujur.
+                            if (state.actualQualityHeight > 0) {
+                                "${state.actualQualityHeight}p"
+                            } else {
+                                state.quality?.label ?: "Kualitas"
+                            },
                             color = Color.White,
                             fontSize = Tokens.TextMeta,
                             fontWeight = FontWeight.Medium

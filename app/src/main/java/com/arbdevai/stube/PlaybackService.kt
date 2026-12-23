@@ -4,6 +4,7 @@ import android.app.PendingIntent
 import android.content.Intent
 import android.os.Bundle
 import android.os.Handler
+import android.net.Uri
 import android.os.Looper
 import android.util.Log
 import androidx.media3.common.AudioAttributes
@@ -12,6 +13,7 @@ import androidx.media3.common.ForwardingPlayer
 import androidx.media3.common.MediaItem
 import androidx.media3.common.PlaybackException
 import androidx.media3.common.Player
+import androidx.media3.common.Tracks
 import androidx.media3.datasource.DefaultHttpDataSource
 import androidx.media3.datasource.HttpDataSource
 import androidx.media3.exoplayer.DefaultLoadControl
@@ -19,7 +21,10 @@ import androidx.media3.exoplayer.ExoPlayer
 import androidx.media3.exoplayer.source.MediaSource
 import androidx.media3.exoplayer.source.MergingMediaSource
 import androidx.media3.exoplayer.drm.DrmSessionManagerProvider
+import androidx.media3.exoplayer.dash.DashMediaSource
+import androidx.media3.exoplayer.dash.manifest.DashManifestParser
 import androidx.media3.exoplayer.source.ProgressiveMediaSource
+import androidx.media3.exoplayer.trackselection.DefaultTrackSelector
 import androidx.media3.exoplayer.upstream.LoadErrorHandlingPolicy
 import androidx.media3.session.CommandButton
 import androidx.media3.session.DefaultMediaNotificationProvider
@@ -37,11 +42,13 @@ import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.cancel
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
+import java.io.ByteArrayInputStream
 
 /**
- * MediaSource.Factory service: MediaItem dari controller membawa
- * URL stream video di uri dan URL audio terpisah di extras; di
- * sini keduanya digabung MergingMediaSource (progressive).
+ * MediaSource.Factory service: MediaItem DASH membawa MPD segar
+ * di extras (DashMediaSource, adaptif mulus); selain itu URL
+ * stream video di uri + URL audio terpisah di extras digabung
+ * MergingMediaSource (progressive, fallback + live/post/OTF).
  * DefaultMediaSourceFactory final di Media3 1.11.2 (terverifikasi
  * dari source artefak resmi), jadi implement interface langsung.
  */
@@ -50,8 +57,36 @@ private class STubeMediaSourceFactory(
 ) : MediaSource.Factory {
     private val progressive =
         ProgressiveMediaSource.Factory(httpFactory)
+    private val dash = DashMediaSource.Factory(httpFactory)
 
     override fun createMediaSource(mediaItem: MediaItem): MediaSource {
+        // DASH tahap 2: MPD segar di extras (dibuat MediaItems
+        // dari metadata resolve yang sama, tidak di-cache).
+        // Parse gagal = fallback progressive item yang sama,
+        // ter-log, bukan crash/mati. API exact Media3 1.11.2
+        // dari source artefak resmi: DashManifestParser.parse
+        // (Uri, InputStream) + Factory.createMediaSource
+        // (DashManifest, MediaItem) sideloaded manifest.
+        val mpd = mediaItem.mediaMetadata.extras
+            ?.getString(MediaItems.EXTRA_DASH_MPD)
+        if (!mpd.isNullOrBlank()) {
+            try {
+                val manifest = DashManifestParser().parse(
+                    Uri.EMPTY,
+                    ByteArrayInputStream(
+                        mpd.toByteArray(Charsets.UTF_8)
+                    )
+                )
+                Log.i("STubeDash", "DashMediaSource dipakai")
+                return dash.createMediaSource(manifest, mediaItem)
+            } catch (e: Exception) {
+                Log.w(
+                    "STubeDash",
+                    "parse MPD gagal, fallback progressive: " +
+                        e.message
+                )
+            }
+        }
         val videoSource = progressive.createMediaSource(mediaItem)
         val audioUrl = mediaItem.mediaMetadata.extras
             ?.getString(MediaItems.EXTRA_AUDIO_URL)
@@ -68,6 +103,9 @@ private class STubeMediaSourceFactory(
         progressive.setDrmSessionManagerProvider(
             drmSessionManagerProvider
         )
+        dash.setDrmSessionManagerProvider(
+            drmSessionManagerProvider
+        )
         return this
     }
 
@@ -77,16 +115,14 @@ private class STubeMediaSourceFactory(
         progressive.setLoadErrorHandlingPolicy(
             loadErrorHandlingPolicy
         )
+        dash.setLoadErrorHandlingPolicy(loadErrorHandlingPolicy)
         return this
     }
 
-    // CONTENT_TYPE_OTHER DISENGAJA: factory ini hanya progressive
-    // (video+audio URL langsung dari extractor). Tidak ada jalur
-    // DASH/HLS di STube (grep mpd/m3u8/dash/hls kosong, extractor
-    // hanya memberi stream progressive), jadi tidak ada yang
-    // bergantung pada factory ini untuk manifest adaptif.
+    // DASH (MPD sideloaded extras) + OTHER (progressive
+    // video+audio URL langsung). HLS tidak ada jalurnya.
     override fun getSupportedTypes(): IntArray =
-        intArrayOf(C.CONTENT_TYPE_OTHER)
+        intArrayOf(C.CONTENT_TYPE_DASH, C.CONTENT_TYPE_OTHER)
 }
 
 /**
@@ -170,6 +206,13 @@ class PlaybackService : MediaSessionService() {
     private var autoCapAtMs = 0L
     private var autoDowngradeJob: Job? = null
     private var currentQualityLabel = ""
+    // DASH tahap 2: item sekarang adaptif atau progressive,
+    // fallback DASH->progressive hanya sekali per video,
+    // tinggi aktual dari track terpilih untuk label UI.
+    private var currentIsDash = false
+    private var dashFallbackDone = false
+    private var actualQualityHeight = 0
+    private var lastDashVideoUrl: String? = null
 
     /**
      * Putaran yang menunggu bukti STATE_READY sebelum dicatat ke
@@ -316,6 +359,25 @@ class PlaybackService : MediaSessionService() {
                     bufferingMs + "ms dari=" +
                     currentQualityHeight + "p ke<=" + cap + "p"
             )
+            if (currentIsDash) {
+                // DASH: turun cap selector saja, segment
+                // berikutnya kualitas rendah, buffer TIDAK
+                // dibuang, tanpa re-resolve/setMediaItem.
+                // Cap sesi dikunci sekarang (format rendah
+                // benar-benar diterapkan ke selector).
+                applyTrackCap(player, cap)
+                autoCapHeight = cap
+                autoCapAtMs = System.currentTimeMillis()
+                saveSessionCap()
+                bufferingSegments.clear()
+                bufferingSinceMs = 0L
+                Log.i(
+                    "STubeDash",
+                    "auto turun cap DASH ke<=" + cap +
+                        "p tanpa buffer reset"
+                )
+                return@Runnable
+            }
             autoDowngradeJob?.cancel()
             autoDowngradeJob = scope.launch {
                 try {
@@ -372,7 +434,8 @@ class PlaybackService : MediaSessionService() {
                             pendingRecord?.source
                                 ?: PlaySource.MANUAL,
                             pendingRecord?.sessionId ?: "",
-                            positionMs
+                            positionMs,
+                            useDash = false
                         ),
                         if (queue.current?.isLive == true) {
                             C.TIME_UNSET
@@ -416,6 +479,25 @@ class PlaybackService : MediaSessionService() {
         autoDowngradeRunnable = runnable
         autoDowngradeUrl = url
         handler.postDelayed(runnable, delayMs)
+    }
+
+    /**
+     * Cap adaptif DASH: maksimum, bukan kunci. Lebar longgar
+     * (10000) agar hanya tinggi yang membatasi; rep di bawah
+     * cap tetap dipilih selector saat jaringan seret.
+     * Progressive: constraint dibersihkan agar track tunggal
+     * tidak dinyatakan tidak didukung.
+     */
+    private fun applyTrackCap(player: ExoPlayer, capHeight: Int) {
+        player.trackSelectionParameters =
+            player.trackSelectionParameters.buildUpon().apply {
+                if (capHeight > 0) {
+                    setMaxVideoSize(10_000, capHeight)
+                } else {
+                    clearVideoSizeConstraints()
+                }
+            }.build()
+        Log.i("STubeDash", "cap track selector=${capHeight}p")
     }
 
     private fun refreshQualityPref() {
@@ -577,6 +659,11 @@ class PlaybackService : MediaSessionService() {
             .setUserAgent(STREAM_USER_AGENT)
         val player = ExoPlayer.Builder(this)
             .setMediaSourceFactory(STubeMediaSourceFactory(httpFactory))
+            // DefaultTrackSelector eksplisit: Auto adaptif +
+            // cap/manual maksimum lewat TrackSelectionParameters
+            // maxVideoSize, ganti kualitas DASH tanpa
+            // setMediaItem/buffer reset.
+            .setTrackSelector(DefaultTrackSelector(this))
             .setHandleAudioBecomingNoisy(true)
             // WAKE_MODE_NETWORK menahan wake lock CPU+WiFi selama
             // memutar (izin WAKE_LOCK di manifest). Tanpa ini
@@ -808,6 +895,34 @@ class PlaybackService : MediaSessionService() {
                 }
             }
 
+            override fun onTracksChanged(tracks: Tracks) {
+                // Label kualitas AKTUAL DASH: tinggi track video
+                // terpilih, bisa di bawah cap/manual. Juga
+                // currentQualityHeight untuk logika Auto turun.
+                var height = 0
+                for (group in tracks.groups) {
+                    if (group.type != C.TRACK_TYPE_VIDEO) continue
+                    for (i in 0 until group.length) {
+                        if (group.isTrackSelected(i)) {
+                            height = group.getTrackFormat(i).height
+                        }
+                    }
+                }
+                if (height > 0 && height != actualQualityHeight) {
+                    actualQualityHeight = height
+                    if (currentIsDash) {
+                        currentQualityHeight = height
+                        currentQualityLabel = "${height}p"
+                    }
+                    Log.i(
+                        "STubeDash",
+                        "kualitas aktual=${height}p " +
+                            "dash=$currentIsDash"
+                    )
+                    publishSessionExtras()
+                }
+            }
+
             override fun onMediaItemTransition(
                 mediaItem: MediaItem?,
                 reason: Int
@@ -826,6 +941,31 @@ class PlaybackService : MediaSessionService() {
                 intendedPositionMs = mediaItem.mediaMetadata.extras
                     ?.getLong(MediaItems.EXTRA_START_POSITION_MS, 0)
                     ?: 0
+                val dashCap = mediaItem.mediaMetadata.extras
+                    ?.getInt(MediaItems.EXTRA_DASH_CAP, 0) ?: 0
+                val itemIsDash = !mediaItem.mediaMetadata.extras
+                    ?.getString(MediaItems.EXTRA_DASH_MPD)
+                    .isNullOrBlank()
+                if (PlaybackPolicy.shouldResetDashFallback(
+                        lastDashVideoUrl, entry.url, itemIsDash
+                    )
+                ) {
+                    // URL berubah atau item DASH baru eksplisit
+                    // (putar ulang video sama): jatah fallback
+                    // sekali penuh lagi. Item progressive hasil
+                    // fallback URL sama tidak mereset. Bukan
+                    // queue.current: transisi antrean commit
+                    // duluan sebelum setMediaItem.
+                    lastDashVideoUrl = entry.url
+                    dashFallbackDone = false
+                    actualQualityHeight = 0
+                }
+                currentIsDash = itemIsDash
+                // Cap ditegakkan selector (manual maksimum /
+                // Auto cap); progressive constraint bersih.
+                applyTrackCap(
+                    player, if (itemIsDash) dashCap else 0
+                )
                 // Preferensi kualitas milik prefs user (Auto/
                 // manual tersimpan), TIDAK ditimpa item yang
                 // sedang diputar maupun langkah pemulihan.
@@ -957,6 +1097,27 @@ class PlaybackService : MediaSessionService() {
                     }
                     return
                 }
+                if (PlaybackPolicy.shouldFallbackFromDash(
+                        currentIsDash, dashFallbackDone,
+                        player.playWhenReady, error.errorCode,
+                        httpStatus
+                    ) && queue.current != null
+                ) {
+                    // DASH gagal non-transient: fallback
+                    // progressive SEKALI, posisi dipertahankan,
+                    // tangga resolver (progressive) yang
+                    // membatasi berikutnya, tidak loop ke DASH.
+                    dashFallbackDone = true
+                    currentIsDash = false
+                    Log.w(
+                        "STubeDash",
+                        "fallback progressive sekali " +
+                            "error=${error.errorCodeName} " +
+                            "http=$httpStatus"
+                    )
+                    startRecovery(player)
+                    return
+                }
                 if (PlaybackPolicy.shouldRetryError(
                         error.errorCode, httpStatus,
                         errorRetries, player.playWhenReady
@@ -1014,6 +1175,13 @@ class PlaybackService : MediaSessionService() {
      */
     private fun startRecovery(player: ExoPlayer) {
         val entry = queue.current ?: return
+        // Tangga resolver selalu progressive (useDash=false
+        // bawaan buildMediaItem): fallback DASH terpakai,
+        // tidak kembali ke DASH dalam video ini.
+        if (currentIsDash) {
+            dashFallbackDone = true
+            currentIsDash = false
+        }
         val generation = ++recoveryGeneration
         val positionMs = player.currentPosition
             .coerceAtLeast(0)
@@ -1100,7 +1268,12 @@ class PlaybackService : MediaSessionService() {
                             pendingRecord?.source
                                 ?: PlaySource.MANUAL,
                             pendingRecord?.sessionId ?: "",
-                            positionMs
+                            positionMs,
+                            // Eksplisit: semua langkah termasuk
+                            // FRESH_SAME progressive, tidak
+                            // kembali ke DASH (anti-loop).
+                            useDash = PlaybackPolicy
+                                .recoveryUseDash(step)
                         ),
                         // Live: posisi default tepi siaran, bukan
                         // posisi lama yang sudah lewat jendela.
@@ -1296,6 +1469,10 @@ class PlaybackService : MediaSessionService() {
                 MediaItems.EXTRA_SESSION_HAS_PREVIOUS,
                 queue.hasPrevious
             )
+            putInt(
+                MediaItems.EXTRA_SESSION_ACTUAL_HEIGHT,
+                actualQualityHeight
+            )
         }
         session?.let {
             it.setSessionExtras(extras)
@@ -1397,8 +1574,11 @@ class PlaybackService : MediaSessionService() {
                 // Auto; manual memakai preferensi persis.
                 val capHeight = if (isAutoQuality()) {
                     loadSessionCap()
-                    PlaybackPolicy.effectiveAutoCap(
-                        preferredQualityHeight, sessionCapNow()
+                    // Rumus sama dengan UI/setAutoQuality:
+                    // cap resolve dibatasi cap sesi meluruh,
+                    // bukan preferred 720 mentah.
+                    PlaybackPolicy.autoCapForResolve(
+                        resolved.extractionMs, sessionCapNow()
                     )
                 } else {
                     preferredQualityHeight
@@ -1428,7 +1608,10 @@ class PlaybackService : MediaSessionService() {
                 )
                 player.setMediaItem(
                     MediaItems.buildMediaItem(
-                        resolved, quality, source
+                        resolved, quality, source,
+                        useDash = resolved.adaptive != null &&
+                            !resolved.isLive,
+                        dashCapHeight = capHeight
                     ),
                     0
                 )
@@ -1551,6 +1734,10 @@ class PlaybackService : MediaSessionService() {
         prefetchUrl = null
         finalError = null
         pendingRecord = null
+        currentIsDash = false
+        dashFallbackDone = false
+        actualQualityHeight = 0
+        lastDashVideoUrl = null
         queue.clear()
         pendingSync = null
         prefetched = null

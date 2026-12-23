@@ -1,6 +1,7 @@
 package com.arbdevai.stube
 
 import android.os.Bundle
+import android.util.Log
 import androidx.core.net.toUri
 import androidx.media3.common.MediaItem
 import androidx.media3.common.MediaMetadata
@@ -28,6 +29,12 @@ object MediaItems {
     const val EXTRA_QUALITY_HEIGHT = "stube_quality_height"
     const val EXTRA_QUALITY_LABEL = "stube_quality_label"
     const val EXTRA_START_POSITION_MS = "stube_start_position_ms"
+    // DASH tahap 2: MPD segar dari metadata resolve yang sama
+    // (tidak di-cache, URL kedaluwarsa) + cap tinggi adaptif.
+    // Pilihan manual = MAKSIMUM (roxmax): cap ini batas atas
+    // track selector, boleh turun di bawahnya, label aktual.
+    const val EXTRA_DASH_MPD = "stube_dash_mpd"
+    const val EXTRA_DASH_CAP = "stube_dash_cap"
 
     // Session extras service -> semua controller: keadaan yang
     // tidak bisa dibaca dari Player standar (error final vs
@@ -36,6 +43,9 @@ object MediaItems {
     const val EXTRA_SESSION_RETRYING = "stube_session_retrying"
     const val EXTRA_SESSION_HAS_NEXT = "stube_session_has_next"
     const val EXTRA_SESSION_HAS_PREVIOUS = "stube_session_has_previous"
+    // Tinggi video AKTUAL yang sedang diputar (DASH adaptif
+    // bisa di bawah cap/manual): label UI memakai ini.
+    const val EXTRA_SESSION_ACTUAL_HEIGHT = "stube_actual_height"
 
     // Sumber + sesi putaran item dari UI, agar service mencatat
     // recordPlayStart sesudah STATE_READY dengan atribusi benar.
@@ -56,7 +66,9 @@ object MediaItems {
         quality: QualityOption,
         source: PlaySource = PlaySource.MANUAL,
         sessionId: String = "",
-        startPositionMs: Long = 0
+        startPositionMs: Long = 0,
+        useDash: Boolean = false,
+        dashCapHeight: Int = 0
     ): MediaItem {
         val extras = Bundle().apply {
             quality.audioUrl?.let { putString(EXTRA_AUDIO_URL, it) }
@@ -74,6 +86,34 @@ object MediaItems {
             putInt(EXTRA_QUALITY_HEIGHT, quality.height)
             putString(EXTRA_QUALITY_LABEL, quality.label)
             putLong(EXTRA_START_POSITION_MS, startPositionMs)
+            // DASH hanya VOD eligible (adaptive != null dari
+            // evaluate tahap 1; live/post-live/OTF ditolak di
+            // sana dan tetap jalur progressive kini). MPD
+            // memuat SEMUA rep (maxHeight=0): cap ditegakkan
+            // track selector agar manual bisa naik lagi tanpa
+            // setMediaItem/buffer reset.
+            val meta = video.adaptive
+            if (useDash && meta != null && !video.isLive) {
+                val mpd = DashManifest.buildMpd(meta, 0)
+                if (mpd != null) {
+                    putString(EXTRA_DASH_MPD, mpd)
+                    putInt(
+                        EXTRA_DASH_CAP,
+                        if (dashCapHeight > 0) dashCapHeight
+                        else quality.height
+                    )
+                    Log.i(
+                        "STubeDash",
+                        "MPD segar cap=" +
+                            (if (dashCapHeight > 0) dashCapHeight
+                            else quality.height) +
+                            "p reps=" +
+                            meta.video.map { it.height }
+                    )
+                } else {
+                    Log.w("STubeDash", "MPD null, progressive")
+                }
+            }
         }
         val metadata = MediaMetadata.Builder()
             .setTitle(video.title)

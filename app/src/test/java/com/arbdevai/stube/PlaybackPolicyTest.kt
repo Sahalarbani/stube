@@ -249,4 +249,93 @@ class PlaybackPolicyTest {
             720, PlaybackPolicy.effectiveAutoCap(720, 0)
         )
     }
+
+    @Test
+    fun fallbackDashSekaliTidakLoop() {
+        val parsing =
+            PlaybackException.ERROR_CODE_PARSING_MANIFEST_MALFORMED
+        // DASH gagal parser: fallback progressive sekali.
+        assertTrue(
+            PlaybackPolicy.shouldFallbackFromDash(
+                true, false, true, parsing, null
+            )
+        )
+        // Sudah fallback: tidak loop.
+        assertFalse(
+            PlaybackPolicy.shouldFallbackFromDash(
+                true, true, true, parsing, null
+            )
+        )
+        // Progressive: tidak ada yang di-fallback-kan.
+        assertFalse(
+            PlaybackPolicy.shouldFallbackFromDash(
+                false, false, true, parsing, null
+            )
+        )
+        // Pause: jangan bangkitkan pemutaran.
+        assertFalse(
+            PlaybackPolicy.shouldFallbackFromDash(
+                true, false, false, parsing, null
+            )
+        )
+        // Transient jaringan: retry biasa, DASH dipertahankan.
+        assertFalse(
+            PlaybackPolicy.shouldFallbackFromDash(
+                true, false, true,
+                PlaybackException
+                    .ERROR_CODE_IO_NETWORK_CONNECTION_FAILED,
+                null
+            )
+        )
+        // 403 masuk tangga resolver progressive, bukan jalur ini.
+        assertFalse(
+            PlaybackPolicy.shouldFallbackFromDash(
+                true, false, true,
+                PlaybackException.ERROR_CODE_IO_BAD_HTTP_STATUS,
+                403
+            )
+        )
+    }
+
+    @Test
+    fun konfirmasiRoxmaxDash2() {
+        // 1) Semua langkah tangga termasuk FRESH_SAME
+        // progressive, tidak kembali ke DASH.
+        for (step in ResolverPolicy.Step.entries) {
+            assertFalse(PlaybackPolicy.recoveryUseDash(step))
+        }
+        // 2) Reset jatah fallback: URL berubah ya, putar
+        // ulang DASH video sama ya, item progressive hasil
+        // fallback URL sama tidak.
+        assertTrue(
+            PlaybackPolicy.shouldResetDashFallback(
+                "a", "b", false
+            )
+        )
+        assertTrue(
+            PlaybackPolicy.shouldResetDashFallback(
+                "a", "a", true
+            )
+        )
+        assertFalse(
+            PlaybackPolicy.shouldResetDashFallback(
+                "a", "a", false
+            )
+        )
+        // 3) Cap Auto satu rumus: resolve cepat tidak
+        // melampaui cap sesi meluruh; sesi habis = cap
+        // resolve; resolve lambat tetap rendah.
+        assertEquals(
+            360, PlaybackPolicy.autoCapForResolve(500, 360)
+        )
+        assertEquals(
+            720, PlaybackPolicy.autoCapForResolve(500, 0)
+        )
+        assertEquals(
+            480, PlaybackPolicy.autoCapForResolve(2_000, 0)
+        )
+        assertEquals(
+            360, PlaybackPolicy.autoCapForResolve(9_000, 720)
+        )
+    }
 }
