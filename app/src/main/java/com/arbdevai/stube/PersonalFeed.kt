@@ -399,7 +399,10 @@ fun interleaveTrending(
 object PersonalFeedRepo {
     private const val TAG = "STubeFeed"
 
-    suspend fun load(sessionId: String = ""): List<VideoItem> =
+    suspend fun load(
+        sessionId: String = "",
+        onPartial: ((List<VideoItem>) -> Unit)? = null
+    ): List<VideoItem> =
         withContext(Dispatchers.IO) {
             val now = System.currentTimeMillis()
             val history = LocalDb.history(200)
@@ -500,11 +503,25 @@ object PersonalFeedRepo {
                 // Cukup kandidat terkumpul atau batas total lewat,
                 // sisanya dibuang (hotfix skeleton abadi v0.8.1).
                 val relatedResults = collectPartial(
-                    relatedJobs, remainingMs()
-                ) { done ->
-                    done.sumOf { it.second.size } >=
-                        FeedTimeouts.ENOUGH_CANDIDATES
-                }
+                    relatedJobs, remainingMs(),
+                    enough = { done ->
+                        done.sumOf { it.second.size } >=
+                            FeedTimeouts.ENOUGH_CANDIDATES
+                    },
+                    onProgress = { done ->
+                        // Sumber pertama selesai langsung tampil;
+                        // sisanya menyusul memperbarui daftar.
+                        val partial = done.flatMap { it.second }
+                        if (partial.isNotEmpty()) {
+                            val rankedPartial = rankCandidates(
+                                partial, profile
+                            ) { null }
+                            if (rankedPartial.isNotEmpty()) {
+                                onPartial?.invoke(rankedPartial)
+                            }
+                        }
+                    }
+                )
                 val searchResults = collectPartial(
                     searchJobs, remainingMs()
                 )

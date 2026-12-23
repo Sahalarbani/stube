@@ -252,6 +252,7 @@ fun STubeApp() {
     var feedNotice by remember { mutableStateOf<String?>(null) }
     var loadJob by remember { mutableStateOf<Job?>(null) }
     var loadGeneration by remember { mutableStateOf(0) }
+    var loadingElapsedSec by remember { mutableStateOf(0L) }
     var opening by remember { mutableStateOf(false) }
     // Antrean Berikutnya: daftar yang sedang dilihat user saat video
     // dibuka. Dari tab web antreannya daftar native terakhir, video
@@ -288,52 +289,95 @@ fun STubeApp() {
     val imeBottom = WindowInsets.ime.getBottom(LocalDensity.current)
     val showNavbar = !fullscreen && imeBottom == 0
 
-    // Pemuatan daftar berbatas waktu (hotfix v0.8.1): skeleton
-    // tidak boleh abadi. Blok jalan di scope lepas agar timeout
-    // UI benar-benar bebas walau panggilan jaringan memblokir;
-    // gagal/lambat -> cache daftar terakhir berpenanda jujur;
-    // kosong sama sekali -> error + Coba lagi.
+    // Pemuatan daftar (hotfix v0.8.1/v0.8.2): cache tampil
+    // SEGERA sambil refresh di belakang; tanpa cache skeleton
+    // berindikator detik berjalan dengan batas longgar jaringan
+    // lambat; hasil parsial langsung tampil; gagal total ->
+    // cache berpenanda / error + Coba lagi. Skeleton tidak abadi,
+    // tapi juga tidak menukar menunggu jadi error cepat.
     fun load(
         cacheKey: String = "personal",
-        block: suspend () -> List<VideoItem>
+        block: suspend ((List<VideoItem>) -> Unit) -> List<VideoItem>
     ) {
-        loading = true
         error = null
-        feedNotice = null
         val generation = ++loadGeneration
         loadJob?.cancel()
+        val cached = FeedCache.load(context, cacheKey)
+        if (cached.isNotEmpty()) {
+            videos = cached
+            loading = false
+            feedNotice = "Memuat ulang… menampilkan daftar terakhir."
+        } else {
+            loading = true
+            feedNotice = null
+            loadingElapsedSec = 0
+        }
         loadJob = scope.launch {
+            val ticker = launch {
+                val startedAt = System.currentTimeMillis()
+                while (true) {
+                    delay(1_000)
+                    if (generation == loadGeneration && loading) {
+                        loadingElapsedSec =
+                            (System.currentTimeMillis() - startedAt) / 1000
+                    }
+                }
+            }
             val deferred = CoroutineScope(
                 Dispatchers.IO + SupervisorJob()
-            ).async { block() }
+            ).async {
+                block { partial ->
+                    if (generation == loadGeneration &&
+                        partial.isNotEmpty()
+                    ) {
+                        scope.launch {
+                            if (generation == loadGeneration) {
+                                videos = partial
+                                loading = false
+                                feedNotice =
+                                    "Memuat sisanya… jaringan lambat."
+                            }
+                        }
+                    }
+                }
+            }
             val result = try {
                 withTimeoutOrNull(FeedTimeouts.UI_TOTAL_MS) {
                     deferred.await()
                 }
             } catch (e: CancellationException) {
                 deferred.cancel()
+                ticker.cancel()
                 throw e
             } catch (e: Exception) {
                 null
             }
+            ticker.cancel()
             if (generation != loadGeneration) return@launch
             when {
                 !result.isNullOrEmpty() -> {
                     videos = result
+                    feedNotice = null
                     FeedCache.save(context, cacheKey, result)
+                }
+                cached.isNotEmpty() -> {
+                    deferred.cancel()
+                    videos = cached
+                    feedNotice = "Jaringan lambat — menampilkan " +
+                        "daftar terakhir yang berhasil dimuat."
+                }
+                videos.isNotEmpty() && !loading -> {
+                    // Hasil parsial sudah tampil; pertahankan.
+                    deferred.cancel()
+                    feedNotice = "Jaringan lambat — menampilkan " +
+                        "sebagian hasil."
+                    FeedCache.save(context, cacheKey, videos)
                 }
                 else -> {
                     deferred.cancel()
-                    val cached = FeedCache.load(context, cacheKey)
-                    if (cached.isNotEmpty()) {
-                        videos = cached
-                        feedNotice = "Jaringan lambat — menampilkan " +
-                            "daftar terakhir yang berhasil dimuat."
-                    } else {
-                        videos = emptyList()
-                        error = "Gagal memuat, jaringan lambat " +
-                            "atau terputus."
-                    }
+                    videos = emptyList()
+                    error = "Gagal memuat, jaringan lambat " +
+                        "atau terputus."
                 }
             }
             loading = false
@@ -351,8 +395,8 @@ fun STubeApp() {
         listSource = PlaySource.MANUAL
         val q = item.query
         when {
-            item.personal -> load("personal") {
-                PersonalFeedRepo.load(sessionId)
+            item.personal -> load("personal") { onPartial ->
+                PersonalFeedRepo.load(sessionId, onPartial)
             }
             q == null -> load("trending") { ExtractorRepo.trending() }
             else -> load("category:${item.label}") {
@@ -574,7 +618,9 @@ fun STubeApp() {
     }
 
     LaunchedEffect(Unit) {
-        load("personal") { PersonalFeedRepo.load(sessionId) }
+        load("personal") { onPartial ->
+            PersonalFeedRepo.load(sessionId, onPartial)
+        }
         refreshHistory()
         Updater.check()?.let { update = UpdateUiState.Available(it) }
     }
@@ -919,7 +965,7 @@ fun STubeApp() {
                         .background(Tokens.BackgroundBrush)
                 ) {
                 when {
-                    loading -> SkeletonList()
+                    loading -> SkeletonList(loadingElapsedSec)
                     error != null -> Column(
                         modifier = Modifier
                             .align(Alignment.Center)
@@ -1695,7 +1741,7 @@ fun DurationBadge(text: String, modifier: Modifier = Modifier) {
 }
 
 @Composable
-fun SkeletonList() {
+fun SkeletonList(elapsedSec: Long = 0) {
     val transition = rememberInfiniteTransition(label = "skeleton")
     val alpha by transition.animateFloat(
         initialValue = 0.35f,
@@ -1714,6 +1760,18 @@ fun SkeletonList() {
         ),
         verticalArrangement = Arrangement.spacedBy(Tokens.SpaceMd)
     ) {
+        item {
+            Text(
+                if (elapsedSec >= 5) {
+                    "Memuat… $elapsedSec detik — jaringan lambat, " +
+                        "tetap dicoba."
+                } else {
+                    "Memuat… $elapsedSec detik"
+                },
+                color = Tokens.TextSecondary,
+                fontSize = Tokens.TextBody
+            )
+        }
         items(4) {
             GlassCard(modifier = Modifier.fillMaxWidth()) {
                 Box(

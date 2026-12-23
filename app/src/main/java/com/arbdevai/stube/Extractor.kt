@@ -55,12 +55,12 @@ data class ResolvedVideo(
 private class OkHttpDownloader : Downloader() {
     private val client = OkHttpClient.Builder()
         .connectTimeout(8, TimeUnit.SECONDS)
-        .readTimeout(10, TimeUnit.SECONDS)
+        .readTimeout(20, TimeUnit.SECONDS)
         // Batas total satu panggilan: jaringan merayap (byte terus
         // datang pelan) tidak pernah memicu readTimeout, dan tanpa
         // callTimeout satu request bisa nyangkut ber-menit-menit
         // (bug skeleton abadi v0.8.0, 2026-12-23).
-        .callTimeout(12, TimeUnit.SECONDS)
+        .callTimeout(30, TimeUnit.SECONDS)
         .build()
 
     override fun execute(request: Request): Response {

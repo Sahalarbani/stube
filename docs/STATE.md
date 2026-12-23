@@ -234,3 +234,10 @@
   jalur klik Beranda/web/Riwayat), token inti+channel dihitung
   sekali per video, Regex token dikompilasi sekali, antrean
   dibatasi 40. Audit: DB klik lain sudah Dispatchers.IO.
+- v0.8.2 (2026-12-23): koreksi timeout v0.8.1 terlalu pendek
+  (bukti HP user: 0.8.1 terinstall, Beranda error cepat, jaringan
+  0 kB/d, cache kosong jalan pertama). Timeout dilonggarkan
+  sumber 25/personal 30/UI 35 dtk, callTimeout 30 dtk; cache
+  tampil segera sambil refresh belakang; hasil parsial sumber
+  pertama langsung tampil; skeleton berindikator detik berjalan.
+  ANR diversifyQueue tetap termasuk.

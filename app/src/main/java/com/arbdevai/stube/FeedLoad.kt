@@ -7,19 +7,25 @@ import org.json.JSONArray
 import org.json.JSONObject
 
 /**
- * Batas waktu pemuatan daftar (hotfix v0.8.1, bug skeleton abadi
- * 2026-12-23): jaringan merayap tidak pernah memicu readTimeout,
- * jadi tanpa batas total loading tidak pernah selesai.
+ * Batas waktu pemuatan daftar (hotfix v0.8.1/v0.8.2, bug
+ * skeleton abadi 2026-12-23): jaringan merayap tidak pernah
+ * memicu readTimeout, jadi tanpa batas total loading tidak
+ * pernah selesai. Nilai v0.8.1 (8/10/12 dtk) terbukti TERLALU
+ * PENDEK di HP user (WiFi packet loss, indikator 0-6 kB/d;
+ * muat lama butuh jauh lebih lama tapi berhasil) sehingga
+ * skeleton abadi bertukar error cepat. v0.8.2: batas longgar
+ * 25/30/35 dtk + cache tampil segera + hasil parsial + indikator
+ * detik berjalan, jadi menunggu tidak terasa mati.
  */
 object FeedTimeouts {
     /** Satu sumber extractor (related/search/trending) maksimal. */
-    const val SOURCE_MS = 8_000L
+    const val SOURCE_MS = 25_000L
 
     /** Seluruh pemuatan personal maksimal sebelum hasil parsial. */
-    const val PERSONAL_TOTAL_MS = 10_000L
+    const val PERSONAL_TOTAL_MS = 30_000L
 
     /** Seluruh pemuatan daftar di UI maksimal (skeleton berhenti). */
-    const val UI_TOTAL_MS = 12_000L
+    const val UI_TOTAL_MS = 35_000L
 
     /** Kandidat sebanyak ini sudah cukup, tidak tunggu sisanya. */
     const val ENOUGH_CANDIDATES = 24
@@ -33,12 +39,18 @@ object FeedTimeouts {
 suspend fun <T> collectPartial(
     jobs: List<Deferred<T>>,
     deadlineMs: Long,
-    enough: (List<T>) -> Boolean = { false }
+    enough: (List<T>) -> Boolean = { false },
+    onProgress: ((List<T>) -> Unit)? = null
 ): List<T> {
     val deadline = System.currentTimeMillis() + deadlineMs
+    var lastReported = -1
     while (true) {
         val done = jobs.filter { it.isCompleted && !it.isCancelled }
             .mapNotNull { runCatching { it.await() }.getOrNull() }
+        if (done.isNotEmpty() && done.size != lastReported) {
+            lastReported = done.size
+            onProgress?.invoke(done)
+        }
         if (done.size == jobs.size || enough(done) ||
             System.currentTimeMillis() >= deadline
         ) {
