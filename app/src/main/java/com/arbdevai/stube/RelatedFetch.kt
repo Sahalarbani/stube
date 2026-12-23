@@ -176,7 +176,10 @@ fun searchSeedQuery(title: String, uploader: String): String? {
             }.maxByOrNull { it.length }
                 ?: parts.maxByOrNull { it.length } ?: ""
         }
-    val query = listOf(uploader.trim(), core)
+    val cleanCore = core.replace(
+        Regex("(?i)^(dj|funkot|remix|bootleg)\\s+"), ""
+    )
+    val query = listOf(uploader.trim(), cleanCore)
         .filter { it.isNotEmpty() }
         .distinctBy { it.lowercase() }
         .joinToString(" ")
