@@ -1069,3 +1069,42 @@
   v0.11.0 2026-12-23 21:03 WIB 403 posisi 54,8 dtk, tangga
   langkah 1/4, pulih sesudah 1 langkah = recovery 403
   phone-proof parsial (satu kasus), bukan jaminan semua 403.
+- v0.15.0 RILIS D komentar LOKAL belum push (user pilih
+  kartu preview ketuk muncul semua seperti YouTube ori
+  2026-12-23 22:16, bukan pill bottom sheet A). API exact
+  v0.27.2 terverifikasi (review/stube-comments-api-v0272.txt):
+  CommentsInfo.getInfo(url watch)/getMoreItems(info,page),
+  isCommentsDisabled, getCommentsCount (-1 mati, 0 bisa
+  gagal hitung -> label angka hanya >0), item id/teks
+  Description/avatar/like/reply/pinned/hearted/owner/
+  edited/tanggal teks/streamPosition. StreamInfo tanpa
+  jumlah komentar: preview fetch halaman pertama di latar
+  1,5 dtk sesudah player tampil (tidak menahan ekstraksi/
+  playback), kartu preview bawah deskripsi (header jumlah
+  sesudah fetch + komentar teratas 2 baris), ketuk = sheet
+  overlay sendiri 82% video tetap terlihat di atas, back
+  lewat matriks BackPolicy.playerSheetOpen sungguhan
+  (CLOSE_PLAYER_SHEET handler utama), scrim/geser header/
+  tombol tutup. Pagination scroll dekat bawah satu request,
+  dedup id, kosong+errors baris Coba lagi daftar utuh,
+  tanpa item baru berhenti (anti loop), cache per video
+  10 mnt item terakumulasi. Balasan jumlah saja + tap
+  komentator tahap 2. Timestamp komentar ketuk seek+tutup.
+  Ganti video: sheet tutup + fetch batal (key URL).
+  Test CommentsMergeTest 4. Phone-proof BELUM.
+  Vonis roxmax v0.15.0: boleh branch CI; dua syarat merge
+  diterapkan sebelum branch: (1) preview mengalah related —
+  fetch latar menunggu queueBuilding selesai (poll 500ms,
+  batas 20 dtk sejalan deadline related, log
+  STubeComments preview mengalah related), ketuk kartu
+  manual tetap fetch langsung; (2) cache batas item —
+  CommentsMerge.MAX_ITEMS=300, append/first/store terpotong
+  di batas, pagination berhenti di batas (shouldLoadMore
+  itemCount), test cap ditambah (CommentsMergeTest 5).
+  Branch review/v0.15.0-komentar commit 1781465 CI dispatch
+  51367349436 HIJAU (guard + unit test + build signed APK).
+  Dua syarat merge roxmax terpenuhi di code ter-CI.
+  Rilis main v0.15.0. Phone-proof BELUM: preview terisi
+  tanpa mengganggu related, ketuk sheet semua, scroll
+  pagination, back tutup sheet bukan minimize, komentar
+  mati pesan jujur.
