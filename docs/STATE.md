@@ -907,3 +907,29 @@
   dihapus, canonical persempit + test /watch /results /c/
   /user/, cache juga key detail.url, Ikuti anti double-tap.
   Phone-proof BELUM.
+  Vonis merge roxmax bersyarat: run branch hijau + dua fix
+  kecil ikut ter-CI: onDowngrade kosong (skema aditif,
+  rollback APK tidak crash DB) dan guard rebuild antrean
+  judul-kosong hanya non-manual (manualOrderArg == null).
+- v0.11.1 (2026-12-23): koreksi urutan jujur — v0.11.0
+  terlanjur rilis ke main (commit 9fbbecb, CI 51348596374
+  hijau, asset 38.974.188 byte) SEBELUM vonis merge bersyarat
+  roxmax tiba, jadi dua fix syaratnya TIDAK masuk rilis itu
+  (terbukti grep main: onDowngrade 0, guard manual 0).
+  v0.11.1 hanya dua fix itu + bump versi: onDowngrade kosong
+  di LocalDb (skema v3 aditif, rollback APK ke v0.10.1 tidak
+  crash membuka DB / tidak memaksa hapus data) dan rebuild
+  antrean judul-kosong di open() hanya bila
+  manualOrderArg == null (antrean playlist manual tidak
+  di-rerank diam-diam). Review singkat roxmax sebelum push
+  branch v0.11.1, branch CI Gradle penuh, baru rilis main.
+  Phone-proof BELUM: channel/playlist/Ikuti/migrasi DB v3
+  tetap menunggu bukti pemakaian user.
+  Koreksi roxmax soal onDowngrade: yang menjalankannya APK
+  tujuan turun, jadi v0.11.1 tidak melindungi rollback
+  v0.11.0 -> v0.10.1 (APK lama tidak punya kode itu; DB v3
+  bisa crash membuka DB, jalan keluar hapus data). Fungsinya
+  asuransi ke depan: downgrade kembali ke v0.11.1 aman bila
+  DB naik v4. Jangan tawarkan downgrade ke v0.10.1 sebagai
+  jalur aman. Vonis roxmax v0.11.1: boleh push branch CI,
+  merge/rilis setelah CI hijau.

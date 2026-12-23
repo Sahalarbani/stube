@@ -1161,7 +1161,7 @@ fun STubeApp() {
                     )
                 }
                 refreshHistory()
-                if (video.title.isBlank()) {
+                if (video.title.isBlank() && manualOrderArg == null) {
                     // Dari WebView judul belum diketahui saat antrean
                     // mulai dibangun; bangun ulang dengan judul asli
                     // agar deteksi varian/kedekatan bekerja.
@@ -1177,11 +1177,15 @@ fun STubeApp() {
                         uploaderUrl = resolved.uploaderUrl
                     )
                     currentVideo = resolvedItem
-                    // Related sudah masuk cache dari resolve di
-                    // atas: rebuild ini tidak fetch ulang.
-                    startQueueBuild(
-                        resolvedItem, existing, clickAtMs
-                    )
+                    // Antrean manual playlist tidak boleh di-rerank
+                    // diam-diam hanya karena judul awal kosong.
+                    if (manualOrderArg == null) {
+                        // Related sudah masuk cache dari resolve
+                        // di atas: rebuild tidak fetch ulang.
+                        startQueueBuild(
+                            resolvedItem, existing, clickAtMs
+                        )
+                    }
                 }
             } catch (e: CancellationException) {
                 pendingImpressionUrl = null
