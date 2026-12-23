@@ -965,11 +965,48 @@
   opt-in manifest enableOnBackInvokedCallback (targetSdk 36,
   belum klaim terbukti LineageOS 21 HP user). Phone-proof
   BELUM: back channel mendarat tab asal sama.
-  Vonis roxmax v0.12.0: boleh branch CI; dua konfirmasi
-  sebelum merge terpenuhi: error tab non-Beranda adalah
-  AlertDialog komponen (back sendiri), fullscreen restore
-  diselaraskan orientasi via LaunchedEffect(fullscreen).
-  playerSheetOpen wajib diisi sungguhan saat sheet komentar.
-  Branch review/v0.12.0-navbar-back commit 5aa0a33 CI
-  dispatch 51354706905 HIJAU. Rilis main sesudah ini.
-  Phone-proof BELUM.
+- v0.13.0 RILIS B guard bocor+refresh varian LOKAL belum push
+  (di atas v0.12.0 Rilis A lokal; urutan roxmax A navbar+back,
+  B guard+refresh, C deskripsi, D komentar). Guard bocor
+  Nyambung (QueueRanker.isExtremeDurationLeak, aturan umum
+  bukan token topik): sekarang <10m, kandidat >20m dan >3x,
+  tanpa kata bermakna bersama (generik tidak dihitung),
+  bukan channel sama -> dilarang 5 pertama tampil Nyambung
+  termasuk teratas beku, turun reserve/bawah; Campuran/
+  Untukmu hukuman lunak skor saja. Related tiba tanpa syarat
+  adalah akar, jadi relatedRank teratas tidak membatalkan
+  guard. QueueResult.diagnostics + log STubeQueue judul+
+  sumber+komponen skor (5 pertama + semua kena guard).
+  Refresh varian (FeedVariant.kt murni): pool reserve cap 80
+  vs tampil 20, refresh lokal instan dari pool, fetch hanya
+  pool belum-tampil menipis (<8) / umur >30m, penalti
+  baru-tampil (20 teratas sebelumnya dilarang 10 teratas
+  berikut selama pool cukup, meluruh 2-3 refresh/~30m),
+  jitter deterministik hash(videoId+refreshCount+sesi) pita
+  +-3 peringkat, slot eksplorasi indeks 5+11 dari reserve,
+  watched/tidak-tertarik buang keras, benih personal 2
+  jangkar+2 rotasi (query benih ikut rotasi), trending/
+  kategori rotasi sama, pencarian query sama urutan relevansi
+  tidak dirotasi, refresh scroll atas. Cache jujur: awal
+  cache segera, pull-refresh daftar sekarang tetap tukar
+  sekali saat sukses (parsial tidak menukar), gagal penanda
+  daftar sebelumnya + cache tidak ditimpa, cache hanya varian
+  sukses + pool (#pool) + meta rotasi (#variant). Impresi
+  hanya yang tampil (bukan reserve). Log STubeFeed overlap
+  Top10 tiap varian. Test baru FeedVariantTest (11) +
+  QueueLeakGuardTest (5, termasuk DJ slowed ~4m vs Secret
+  Wars Bedah Lore 23:12 relatedRank 0 tidak 5 pertama).
+  Validator sintaks app/src hijau (2 advisory collectAsState
+  lama). BELUM: CI/unit test Gradle, phone-proof refresh
+  varian + guard di HP, push (menunggu vonis roxmax B).
+  Vonis roxmax v0.13.0: boleh branch CI; dua syarat merge
+  diterapkan sebelum branch: (1) display 20 bukan regresi —
+  sebelumnya Beranda tampil puluhan kandidat ranked, sekarang
+  FeedVariantResult.reserve (sisa pool terurut) di-append 20
+  tiap scroll mendekati bawah sampai pool habis, reserve
+  dibersihkan saat daftar diganti non-varian, Tidak tertarik
+  ikut membuang reserve; (2) impresi dibatasi sekali per
+  video per sesi aplikasi (impressionRecordedIds), refresh
+  berulang tidak meracuni penalti ignored; append reserve
+  yang benar-benar di-scroll mencatat impresi sesi itu juga.
+  Test reserve ditambah (20+40=60 tanpa duplikat).

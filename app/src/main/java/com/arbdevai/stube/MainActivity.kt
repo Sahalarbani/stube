@@ -75,6 +75,7 @@ import androidx.compose.runtime.Composable
 import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.collectAsState
+import androidx.compose.runtime.derivedStateOf
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.key
 import androidx.compose.runtime.mutableStateOf
@@ -494,6 +495,33 @@ fun STubeApp() {
     var homeListEpoch by remember { mutableStateOf(0) }
     val homeListState = remember(homeListEpoch) { LazyListState() }
     var feedRefreshing by remember { mutableStateOf(false) }
+    // Keadaan varian refresh per kunci feed (Rilis B): pool
+    // reserve + umur tampil + refreshCount. Dimuat malas dari
+    // cache agar rotasi lanjut sesudah aplikasi dibuka lagi.
+    val feedVariantStates = remember {
+        mutableMapOf<String, FeedVariantState>()
+    }
+    // Reserve varian untuk append saat scroll mendekati bawah:
+    // tampil awal 20, scroll lanjut menambah dari reserve
+    // sampai pool habis (bukan regresi dari daftar puluhan).
+    var feedReserve by remember {
+        mutableStateOf<List<VideoItem>>(emptyList())
+    }
+    // Impresi dibatasi sekali per video per sesi aplikasi:
+    // refresh berulang dalam semenit bukan sinyal "dilihat
+    // lalu dilewati" dan tidak boleh meracuni penalti ignored.
+    val impressionRecordedIds = remember { mutableSetOf<String>() }
+    fun recordImpressionsOncePerSession(items: List<VideoItem>) {
+        val fresh = items.filter { video ->
+            val id = videoIdOf(video.url)
+            id != null && impressionRecordedIds.add(id)
+        }
+        if (fresh.isNotEmpty()) {
+            scope.launch(Dispatchers.IO) {
+                LocalDb.recordImpressions(fresh)
+            }
+        }
+    }
     // Halaman channel B + playlist (v0.11.0): overlay di atas
     // tab, miniplayer tetap dirender di atasnya, back bertingkat
     // playlist -> channel -> asal.
@@ -549,9 +577,50 @@ fun STubeApp() {
     // lambat; hasil parsial langsung tampil; gagal total ->
     // cache berpenanda / error + Coba lagi. Skeleton tidak abadi,
     // tapi juga tidak menukar menunggu jadi error cepat.
+    fun variantStateFor(key: String): FeedVariantState =
+        feedVariantStates.getOrPut(key) {
+            FeedCache.loadVariant(context, key)
+                ?: FeedVariantState()
+        }
+
+    /**
+     * Terapkan hasil varian yang SUKSES: tukar daftar sekali,
+     * simpan cache tampilan + pool + meta rotasi, catat impresi
+     * hanya yang tampil, log overlap untuk bukti HP.
+     */
+    fun applyVariantResult(
+        key: String,
+        result: FeedVariantResult,
+        source: String
+    ) {
+        feedVariantStates[key] = result.state
+        videos = result.display
+        feedReserve = result.reserve
+        feedNotice = null
+        FeedCache.save(context, key, result.display)
+        FeedCache.saveVariant(context, key, result.state)
+        recordImpressionsOncePerSession(result.display)
+        Log.i(
+            "STubeFeed",
+            "varian key=$key sumber=$source " +
+                "refresh=${result.state.refreshCount} " +
+                "overlapTop10=${result.overlapTop10} " +
+                "pool=${result.state.pool.size} " +
+                "tampil=${result.display.size} " +
+                "perluFetch=${result.state.needsFetch}"
+        )
+    }
+
+    suspend fun watchedExcludedSets(): Pair<Set<String>, Set<String>> =
+        withContext(Dispatchers.IO) {
+            LocalDb.history(200).map { it.videoId }.toSet() to
+                LocalDb.notInterested().map { it.videoId }.toSet()
+        }
+
     fun load(
         cacheKey: String = "personal",
         pullRefresh: Boolean = false,
+        variant: Boolean = true,
         block: suspend ((List<VideoItem>) -> Unit) -> List<VideoItem>
     ) {
         error = null
@@ -559,8 +628,14 @@ fun STubeApp() {
         val generation = ++loadGeneration
         loadJob?.cancel()
         val cached = FeedCache.load(context, cacheKey)
-        if (cached.isNotEmpty()) {
+        // Cache tampil segera HANYA muat awal/ganti daftar.
+        // Pull-refresh: daftar yang sedang tampil tetap, tukar
+        // sekali saat hasil baru sukses (cache jujur Rilis B).
+        if (cached.isNotEmpty() &&
+            (!pullRefresh || videos.isEmpty())
+        ) {
             videos = cached
+            feedReserve = emptyList()
             loading = false
             feedNotice = "Memuat ulang… menampilkan daftar terakhir."
         } else if (pullRefresh && videos.isNotEmpty()) {
@@ -587,12 +662,16 @@ fun STubeApp() {
                 Dispatchers.IO + SupervisorJob()
             ).async {
                 block { partial ->
+                    // Hasil parsial tidak menukar daftar saat
+                    // pull-refresh: daftar sekarang tetap sampai
+                    // hasil akhir sukses, tukar sekali.
                     if (generation == loadGeneration &&
-                        partial.isNotEmpty()
+                        partial.isNotEmpty() && !pullRefresh
                     ) {
                         scope.launch {
                             if (generation == loadGeneration) {
                                 videos = partial
+                                feedReserve = emptyList()
                                 loading = false
                                 feedNotice =
                                     "Memuat sisanya… jaringan lambat."
@@ -617,26 +696,65 @@ fun STubeApp() {
             feedRefreshing = false
             when {
                 !result.isNullOrEmpty() -> {
-                    videos = result
-                    feedNotice = null
-                    FeedCache.save(context, cacheKey, result)
+                    if (variant) {
+                        // Pool segar digabung reserve lama, lalu
+                        // varian disusun (penalti/jitter/eksplorasi
+                        // hanya saat pull-refresh menaikkan count).
+                        val previous = variantStateFor(cacheKey)
+                        val (watched, excluded) =
+                            watchedExcludedSets()
+                        if (generation != loadGeneration) {
+                            return@launch
+                        }
+                        val now = System.currentTimeMillis()
+                        val variantResult = variantDisplay(
+                            pool = mergeFeedPool(
+                                result, previous.pool
+                            ),
+                            previous = previous,
+                            refreshCount = previous.refreshCount +
+                                if (pullRefresh) 1 else 0,
+                            sessionSeed = sessionId,
+                            watchedIds = watched,
+                            excludedIds = excluded,
+                            nowMs = now,
+                            fetchedAtMs = now
+                        )
+                        applyVariantResult(
+                            cacheKey, variantResult, "jaringan"
+                        )
+                    } else {
+                        // Pencarian: urutan relevansi apa adanya,
+                        // tidak dirotasi (query sama = hasil sama).
+                        videos = result
+                        feedReserve = emptyList()
+                        feedNotice = null
+                        FeedCache.save(context, cacheKey, result)
+                    }
+                }
+                videos.isNotEmpty() && !loading -> {
+                    // Gagal/lambat: daftar sekarang tetap, penanda
+                    // jujur, cache TIDAK ditimpa hasil gagal.
+                    deferred.cancel()
+                    feedNotice = if (pullRefresh) {
+                        "Gagal memuat ulang — menampilkan " +
+                            "daftar sebelumnya."
+                    } else {
+                        "Jaringan lambat — menampilkan " +
+                            "sebagian hasil."
+                    }
                 }
                 cached.isNotEmpty() -> {
                     deferred.cancel()
                     videos = cached
+                    feedReserve = emptyList()
                     feedNotice = "Jaringan lambat — menampilkan " +
                         "daftar terakhir yang berhasil dimuat."
-                }
-                videos.isNotEmpty() && !loading -> {
-                    // Hasil parsial sudah tampil; pertahankan.
-                    deferred.cancel()
-                    feedNotice = "Jaringan lambat — menampilkan " +
-                        "sebagian hasil."
-                    FeedCache.save(context, cacheKey, videos)
                 }
                 else -> {
                     deferred.cancel()
                     videos = emptyList()
+                    feedReserve = emptyList()
                     error = "Gagal memuat, jaringan lambat " +
                         "atau terputus."
                 }
@@ -660,29 +778,69 @@ fun STubeApp() {
     // ke kategori), daftar lama tetap terlihat selama memuat.
     fun refreshFeed() {
         if (feedRefreshing) return
+        // Refresh selalu kembali ke atas daftar.
+        homeListEpoch++
         val q = refreshSearchQuery(
             listSource == PlaySource.SEARCH, submittedQuery
         )
         if (q != null) {
-            load("search:$q", pullRefresh = true) {
+            // Pencarian di-refresh sebagai query yang sama,
+            // urutan relevansi tidak dirotasi.
+            load("search:$q", pullRefresh = true, variant = false) {
                 ExtractorRepo.search(q)
             }
-        } else {
-            val item = category
-            listSource = PlaySource.MANUAL
-            when {
-                item.personal -> load(
-                    "personal", pullRefresh = true
-                ) { onPartial ->
-                    PersonalFeedRepo.load(sessionId, onPartial)
-                }
-                item.query == null -> load(
-                    "trending", pullRefresh = true
-                ) { ExtractorRepo.trending() }
-                else -> load(
-                    "category:${item.label}", pullRefresh = true
-                ) { ExtractorRepo.search(item.query) }
+            return
+        }
+        val item = category
+        listSource = PlaySource.MANUAL
+        val key = when {
+            item.personal -> "personal"
+            item.query == null -> "trending"
+            else -> "category:${item.label}"
+        }
+        // Refresh 1-2 dari pool lokal instan; fetch jaringan
+        // hanya bila pool menipis / umur lewat TTL.
+        val state = variantStateFor(key)
+        if (state.canRefreshLocally(System.currentTimeMillis())) {
+            feedRefreshing = true
+            error = null
+            val generation = ++loadGeneration
+            loadJob?.cancel()
+            loadJob = scope.launch {
+                val (watched, excluded) = watchedExcludedSets()
+                if (generation != loadGeneration) return@launch
+                val result = variantDisplay(
+                    pool = state.pool,
+                    previous = state,
+                    refreshCount = state.refreshCount + 1,
+                    sessionSeed = sessionId,
+                    watchedIds = watched,
+                    excludedIds = excluded,
+                    nowMs = System.currentTimeMillis(),
+                    fetchedAtMs = state.fetchedAtMs
+                )
+                applyVariantResult(key, result, "lokal")
+                feedRefreshing = false
+                loading = false
             }
+            return
+        }
+        when {
+            item.personal -> load(
+                "personal", pullRefresh = true
+            ) { onPartial ->
+                PersonalFeedRepo.load(
+                    sessionId,
+                    refreshCount = state.refreshCount + 1,
+                    onPartial = onPartial
+                )
+            }
+            item.query == null -> load(
+                "trending", pullRefresh = true
+            ) { ExtractorRepo.trending() }
+            else -> load(
+                "category:${item.label}", pullRefresh = true
+            ) { ExtractorRepo.search(item.query) }
         }
     }
 
@@ -692,7 +850,12 @@ fun STubeApp() {
         val q = item.query
         when {
             item.personal -> load("personal") { onPartial ->
-                PersonalFeedRepo.load(sessionId, onPartial)
+                PersonalFeedRepo.load(
+                    sessionId,
+                    refreshCount =
+                        variantStateFor("personal").refreshCount,
+                    onPartial = onPartial
+                )
             }
             q == null -> load("trending") { ExtractorRepo.trending() }
             else -> load("category:${item.label}") {
@@ -702,6 +865,11 @@ fun STubeApp() {
     }
 
     fun applyQueueResult(video: VideoItem, result: QueueResult) {
+        // Bukti bocor berikutnya dari log: judul+sumber+komponen
+        // skor 5 pertama + semua kena guard bocor (Rilis B).
+        queueDiagnosticLogLines(result).forEach { line ->
+            Log.i("STubeQueue", line)
+        }
         queue = listOf(video) + result.playbackOrder
         queueDisplayCount = result.display.size
         if (result.playbackOrder.isNotEmpty()) {
@@ -761,7 +929,10 @@ fun STubeApp() {
                 )
             }
             if (generation != queueGeneration) return@launch
-            val personalCache = FeedCache.load(context, "personal")
+            // Pool reserve personal lebih kaya dari tampilan;
+            // cache tampilan cadangan untuk cache lama.
+            val personalCache = FeedCache.load(context, "personal#pool")
+                .ifEmpty { FeedCache.load(context, "personal") }
             val trendingCache = FeedCache.load(context, "trending")
             val trendingAge = FeedCache.ageMs(context, "trending")
             val trendingFresh = if (trendingAge != null &&
@@ -1489,7 +1660,9 @@ fun STubeApp() {
         listSource = PlaySource.SEARCH
         tab = AppTab.BERANDA
         category = Categories.first()
-        load("search:$q") { ExtractorRepo.search(q) }
+        load("search:$q", variant = false) {
+            ExtractorRepo.search(q)
+        }
     }
 
     // Saran pencarian: debounce 250 ms, permintaan basi dibatalkan
@@ -1652,7 +1825,12 @@ fun STubeApp() {
 
     LaunchedEffect(Unit) {
         load("personal") { onPartial ->
-            PersonalFeedRepo.load(sessionId, onPartial)
+            PersonalFeedRepo.load(
+                sessionId,
+                refreshCount =
+                    variantStateFor("personal").refreshCount,
+                onPartial = onPartial
+            )
         }
         refreshHistory()
     }
@@ -2151,7 +2329,43 @@ fun STubeApp() {
                             }
                         }
                     }
-                    else -> LazyColumn(
+                    else -> {
+                    val nearFeedEnd by remember(
+                        homeListState, videos.size, feedReserve.size
+                    ) {
+                        derivedStateOf {
+                            val info = homeListState.layoutInfo
+                            val last = info.visibleItemsInfo
+                                .lastOrNull()?.index ?: -1
+                            feedReserve.isNotEmpty() &&
+                                info.totalItemsCount > 0 &&
+                                last >= info.totalItemsCount - 6
+                        }
+                    }
+                    LaunchedEffect(nearFeedEnd, feedReserve) {
+                        if (nearFeedEnd && feedReserve.isNotEmpty()) {
+                            val append = feedReserve.take(
+                                FeedVariantLimits.DISPLAY_SIZE
+                            )
+                            val shownUrls = videos.map { it.url }.toSet()
+                            val fresh = append.filter {
+                                it.url !in shownUrls
+                            }
+                            feedReserve = feedReserve.drop(append.size)
+                            if (fresh.isNotEmpty()) {
+                                videos = videos + fresh
+                                recordImpressionsOncePerSession(fresh)
+                                Log.i(
+                                    "STubeFeed",
+                                    "append reserve +" + fresh.size +
+                                        " tampil=" + videos.size +
+                                        " sisaReserve=" +
+                                        feedReserve.size
+                                )
+                            }
+                        }
+                    }
+                    LazyColumn(
                         state = homeListState,
                         modifier = Modifier.fillMaxSize(),
                         contentPadding = PaddingValues(
@@ -2194,6 +2408,9 @@ fun STubeApp() {
                                     videos = videos.filter { item ->
                                         item.url != video.url
                                     }
+                                    feedReserve = feedReserve.filter {
+                                        item -> item.url != video.url
+                                    }
                                     val queuePos = queue
                                         .indexOfFirst { item ->
                                             item.url == video.url
@@ -2224,6 +2441,7 @@ fun STubeApp() {
                             )
                         }
                         item { Spacer(Modifier.height(Tokens.BottomClearance)) }
+                    }
                     }
                 }
                 }

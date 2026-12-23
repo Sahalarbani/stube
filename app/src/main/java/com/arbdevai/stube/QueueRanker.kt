@@ -249,6 +249,8 @@ data class QueueResult(
     val reserve: List<VideoItem>,
     /** Tingkat pelonggaran tertinggi yang benar-benar dipakai reserve. */
     val reserveRelaxation: Int = 0,
+    /** Diagnostik skor tampil+reserve(+ditahan) untuk log STubeQueue. */
+    val diagnostics: List<QueueDiagnostic> = emptyList(),
     /**
      * Kandidat provisional Nyambung yang DITAHAN gerbang keras:
      * tidak tampil, tidak disinkronkan, tidak diputar autoplay/
@@ -262,6 +264,99 @@ data class QueueResult(
 
     /** Berikutnya untuk autoplay; reserve dipakai saat tampil habis. */
     fun nextUp(): VideoItem? = display.firstOrNull() ?: reserve.firstOrNull()
+}
+
+/** Komponen skor satu kandidat; hukuman bernilai negatif/0. */
+data class QueueScoreParts(
+    val related: Double,
+    val closeness: Double,
+    val personal: Double,
+    val trending: Double,
+    /** Daftar dilihat + sinyal sesi + live + views. */
+    val other: Double,
+    val genrePenalty: Double,
+    val gatePenalty: Double,
+    val durationPenalty: Double,
+    val leakPenalty: Double,
+    val total: Double
+)
+
+data class QueueDiagnostic(
+    val title: String,
+    /** Sumber bukti, mis. "related#0+personal#3". */
+    val source: String,
+    /** "tampil#0" / "reserve#2" / "ditahan#1". */
+    val position: String,
+    val leakGuard: Boolean,
+    val parts: QueueScoreParts
+)
+
+/**
+ * Guard bocor durasi ekstrem (Rilis B, vonis roxmax 2026-12-23):
+ * related tiba TANPA syarat, jadi bukti related saja tidak cukup
+ * bila kandidat jauh lebih panjang dari video sekarang, tidak
+ * berbagi kata bermakna apa pun, dan bukan channel yang sama.
+ * Aturan umum (bukan daftar token topik tertentu): sekarang
+ * <10 menit, kandidat >20 menit dan >3x sekarang. Di Nyambung
+ * kandidat begini dilarang 5 pertama tampil (turun reserve/
+ * bawah); di Campuran/Untukmu hanya hukuman lunak skor.
+ */
+fun isExtremeDurationLeak(
+    current: VideoItem,
+    candidate: VideoItem
+): Boolean {
+    val currentSec = current.durationSec
+    val candidateSec = candidate.durationSec
+    if (currentSec <= 0 || currentSec >= 600) return false
+    if (candidateSec <= 1200 || candidateSec <= currentSec * 3) {
+        return false
+    }
+    val currentChannel = current.uploader.trim().lowercase()
+    val candidateChannel = candidate.uploader.trim().lowercase()
+    if (currentChannel.isNotBlank() &&
+        candidateChannel == currentChannel
+    ) {
+        return false
+    }
+    val sharedMeaningful = titleCoreTokens(candidate.title)
+        .intersect(titleCoreTokens(current.title))
+        .count { it !in GenericTitleTokens }
+    return sharedMeaningful == 0
+}
+
+/** Hukuman lunak bocor durasi ekstrem per mode (Nyambung + larangan 5 pertama). */
+fun leakPenalty(mode: QueueMode, leak: Boolean): Double =
+    if (!leak) {
+        0.0
+    } else {
+        when (mode) {
+            QueueMode.CONNECTED -> -3.0
+            QueueMode.MIXED -> -3.0
+            QueueMode.FOR_YOU -> -1.5
+        }
+    }
+
+/**
+ * Baris log STubeQueue secukupnya: 5 pertama tampil + semua
+ * kandidat kena guard bocor di mana pun posisinya, lengkap
+ * judul + sumber + komponen skor agar bocor berikutnya bisa
+ * dibuktikan dari log, bukan ditebak.
+ */
+fun queueDiagnosticLogLines(result: QueueResult): List<String> {
+    val picked = result.diagnostics.filterIndexed { index, diag ->
+        index < 5 || diag.leakGuard
+    }
+    return picked.map { diag ->
+        val p = diag.parts
+        fun f(v: Double) = "%.2f".format(v)
+        "antrean ${diag.position} \"${diag.title.take(60)}\" " +
+            "sumber=${diag.source} skor=${f(p.total)} " +
+            "rel=${f(p.related)} dekat=${f(p.closeness)} " +
+            "pers=${f(p.personal)} tren=${f(p.trending)} " +
+            "lain=${f(p.other)} genre=${f(p.genrePenalty)} " +
+            "gerbang=${f(p.gatePenalty)} durasi=${f(p.durationPenalty)} " +
+            "bocor=${f(p.leakPenalty)} guard=${diag.leakGuard}"
+    }
 }
 
 private val PartNumberRegex = Regex(
@@ -522,7 +617,10 @@ fun rankQueue(
         val part: Int?,
         val baseScore: Double,
         /** Lolos gerbang keras provisional Nyambung. */
-        val hardGatePass: Boolean
+        val hardGatePass: Boolean,
+        val leakGuard: Boolean,
+        val source: String,
+        val parts: QueueScoreParts
     )
 
     // Kemiripan dengan part yang sudah dihitung sekali per
@@ -543,7 +641,12 @@ fun rankQueue(
     val provisionalConnected = context.provisional &&
         context.mode == QueueMode.CONNECTED
 
-    fun scoreOf(candidate: QueueCandidate, core: Set<String>, variant: Boolean): Pair<Double, Boolean> {
+    fun scoreOf(
+        candidate: QueueCandidate,
+        core: Set<String>,
+        variant: Boolean,
+        leak: Boolean
+    ): Triple<Double, Boolean, QueueScoreParts> {
         val video = candidate.video
         val channel = video.uploader.trim().lowercase()
         // Kedekatan video sekarang terbesar, tapi varian lagu yang
@@ -568,14 +671,20 @@ fun rankQueue(
         // chip bisa dibandingkan antar komponen.
         val personalNorm = ((candidateScore(video, profile) + 2.0) / 8.0)
             .coerceIn(0.0, 1.15)
-        var score = weights.related * rankDecay(candidate.relatedRank) +
-            weights.closeness * closeness +
-            weights.personal * (personalNorm +
-                0.25 * rankDecay(candidate.personalRank)) +
-            weights.trending * rankDecay(candidate.trendingRank) +
-            // Daftar yang sedang dilihat user: bonus kecil agar
-            // provisional nyambung, bukan penentu.
-            0.6 * rankDecay(candidate.listRank)
+        val relatedPart = weights.related *
+            rankDecay(candidate.relatedRank)
+        val closenessPart = weights.closeness * closeness
+        val personalPart = weights.personal * (personalNorm +
+            0.25 * rankDecay(candidate.personalRank))
+        val trendingPart = weights.trending *
+            rankDecay(candidate.trendingRank)
+        // Daftar yang sedang dilihat user: bonus kecil agar
+        // provisional nyambung, bukan penentu.
+        var otherPart = 0.6 * rankDecay(candidate.listRank)
+        var genrePenalty = 0.0
+        var gatePenalty = 0.0
+        var score = relatedPart + closenessPart + personalPart +
+            trendingPart + otherPart
         // Genre/konteks: kandidat berpenanda kuat yang tidak ada
         // di konteks video sekarang dihukum keras per chip.
         // Related video sekarang dominan; selera personal DJ
@@ -584,27 +693,34 @@ fun rankQueue(
         val candidateMarkers = contextMarkers(video.title)
         val foreignMarkers = candidateMarkers - currentMarkers
         if (foreignMarkers.isNotEmpty()) {
-            score -= weights.genreMismatch
+            genrePenalty -= weights.genreMismatch
+            score += genrePenalty
         }
         val personalOnly = candidate.personalRank >= 0 &&
             candidate.relatedRank < 0 && candidate.listRank < 0
         if (personalOnly) {
             // Tanpa bukti related/daftar yang dilihat, kandidat
             // personal harus melewati gerbang konteks dulu.
-            score -= weights.personalOnlyGate
+            gatePenalty -= weights.personalOnlyGate
             if (currentMarkers.isNotEmpty() &&
                 candidateMarkers.intersect(currentMarkers).isEmpty()
             ) {
-                score -= weights.genreMismatch * 0.6
+                gatePenalty -= weights.genreMismatch * 0.6
             }
+            score += gatePenalty
         }
         // Durasi timpang: hukuman rasio mulus (lihat
         // durationMismatchPenalty), bukan tebing ambang yang
         // bisa dilewati 601 detik / 19 menit / 15 menit.
-        score -= durationMismatchPenalty(
+        val durationPenalty = -durationMismatchPenalty(
             context.current.durationSec, video.durationSec,
             context.mode
         )
+        score += durationPenalty
+        // Bocor durasi ekstrem: hukuman lunak semua mode;
+        // Nyambung ditambah larangan 5 pertama di eligible().
+        val leakPart = leakPenalty(context.mode, leak)
+        score += leakPart
         // Mode Nyambung: kandidat tanpa bukti related dan tanpa
         // kedekatan judul/channel tidak boleh posisi atas hanya
         // karena personal/trending/daftar (provisional sebelum
@@ -612,33 +728,58 @@ fun rankQueue(
         if (context.mode == QueueMode.CONNECTED &&
             candidate.relatedRank < 0 && closeness < 0.15
         ) {
+            gatePenalty -= weights.personalOnlyGate
             score -= weights.personalOnlyGate
         }
         // Sinyal sesi: skip cepat menghukum cluster/channel sesi
         // ini kuat; tonton habis memberi bonus.
         if (channel.isNotBlank() && channel in session.skippedChannels) {
             score -= 3.0
+            otherPart -= 3.0
         }
         if (session.skippedCores.any {
                 coreSimilarity(core, it) >= 0.45
             }
         ) {
             score -= 4.0
+            otherPart -= 4.0
         }
         if (channel.isNotBlank() && channel in session.completedChannels) {
             score += 1.0
+            otherPart += 1.0
         }
         if (session.completedCores.any {
                 coreSimilarity(core, it) >= 0.45
             }
         ) {
             score += 1.5
+            otherPart += 1.5
         }
-        if (video.isLive) score -= 0.5
+        if (video.isLive) {
+            score -= 0.5
+            otherPart -= 0.5
+        }
         if (video.viewCount > 0) {
-            score += min(0.3, ln(1.0 + video.viewCount) * 0.02)
+            val viewPart = min(0.3, ln(1.0 + video.viewCount) * 0.02)
+            score += viewPart
+            otherPart += viewPart
         }
-        return score to foreignMarkers.isNotEmpty()
+        return Triple(
+            score,
+            foreignMarkers.isNotEmpty(),
+            QueueScoreParts(
+                related = relatedPart,
+                closeness = closenessPart,
+                personal = personalPart,
+                trending = trendingPart,
+                other = otherPart,
+                genrePenalty = genrePenalty,
+                gatePenalty = gatePenalty,
+                durationPenalty = durationPenalty,
+                leakPenalty = leakPart,
+                total = score
+            )
+        )
     }
 
     fun entryOf(candidate: QueueCandidate, order: Int): Entry {
@@ -647,8 +788,23 @@ fun rankQueue(
         val variant = isVariantOf(
             candidate.video.title, context.current.title
         )
-        val (score, hasForeignMarker) =
-            scoreOf(candidate, core, variant)
+        val leak = isExtremeDurationLeak(
+            context.current, candidate.video
+        )
+        val (score, hasForeignMarker, parts) =
+            scoreOf(candidate, core, variant, leak)
+        val source = listOfNotNull(
+            candidate.relatedRank.takeIf { it >= 0 }
+                ?.let { "related#$it" },
+            candidate.personalRank.takeIf { it >= 0 }
+                ?.let { "personal#$it" },
+            candidate.trendingRank.takeIf { it >= 0 }
+                ?.let { "trending#$it" },
+            candidate.listRank.takeIf { it >= 0 }
+                ?.let { "daftar#$it" },
+            candidate.searchRank.takeIf { it >= 0 }
+                ?.let { "cari#$it" }
+        ).joinToString("+").ifBlank { "tanpa-sumber" }
         // GERBANG KERAS provisional Nyambung (bukan hukuman skor
         // yang bisa kalah personal/trending): lolos hanya bila
         // SEMUA terbukti — (a) bukti related ATAU kedekatan
@@ -683,7 +839,10 @@ fun rankQueue(
             variant = variant,
             part = part,
             baseScore = score,
-            hardGatePass = hardGatePass
+            hardGatePass = hardGatePass,
+            leakGuard = leak,
+            source = source,
+            parts = parts
         )
     }
 
@@ -719,11 +878,23 @@ fun rankQueue(
             if (provisionalConnected && !fromPool.hardGatePass) {
                 continue
             }
+            // Guard bocor Nyambung berlaku juga untuk teratas
+            // beku: yang kena tetap di pool, turun reserve/bawah.
+            if (context.mode == QueueMode.CONNECTED &&
+                fromPool.leakGuard &&
+                selected.size < QueueLimits.VARIANT_MIN_INDEX
+            ) {
+                continue
+            }
             pool.remove(fromPool)
             selected.add(fromPool)
         } else {
             val entry = entryOf(QueueCandidate(video), -1)
-            if (provisionalConnected && !entry.hardGatePass) {
+            if ((provisionalConnected && !entry.hardGatePass) ||
+                (context.mode == QueueMode.CONNECTED &&
+                    entry.leakGuard &&
+                    selected.size < QueueLimits.VARIANT_MIN_INDEX)
+            ) {
                 pool.add(entry)
             } else {
                 selected.add(entry)
@@ -732,7 +903,21 @@ fun rankQueue(
     }
     val frozenCount = selected.size
 
-    fun eligible(entry: Entry, level: Int): Boolean {
+    fun eligible(
+        entry: Entry,
+        level: Int,
+        topFiveGuard: Boolean = false
+    ): Boolean {
+        // Guard bocor Nyambung: dilarang 5 pertama TAMPIL di
+        // tingkat pelonggaran mana pun; reserve boleh (turun
+        // bawah), jadi hanya fase tampil yang mengaktifkan ini.
+        if (topFiveGuard &&
+            context.mode == QueueMode.CONNECTED &&
+            entry.leakGuard &&
+            selected.size < QueueLimits.VARIANT_MIN_INDEX
+        ) {
+            return false
+        }
         if (entry.variant) {
             val variantCount = selected.count { it.variant }
             val maxVariant = if (level >= 3) 2 else QueueLimits.MAX_VARIANT
@@ -789,14 +974,19 @@ fun rankQueue(
     }
 
     /** Pilih sampai [target] terpilih; kembalikan jumlah yang terambil. */
-    fun fill(target: Int, level: Int, hardGateOnly: Boolean = false): Int {
+    fun fill(
+        target: Int,
+        level: Int,
+        hardGateOnly: Boolean = false,
+        topFiveGuard: Boolean = false
+    ): Int {
         var taken = 0
         while (selected.size < target && pool.isNotEmpty()) {
             var best: Entry? = null
             var bestScore = Double.NEGATIVE_INFINITY
             for (entry in pool) {
                 if (hardGateOnly && !entry.hardGatePass) continue
-                if (!eligible(entry, level)) continue
+                if (!eligible(entry, level, topFiveGuard)) continue
                 val score = adjusted(entry)
                 if (score > bestScore ||
                     (score == bestScore && best != null &&
@@ -820,7 +1010,8 @@ fun rankQueue(
     // "menunggu related"), bukan tebakan asing posisi 1.
     fill(
         QueueLimits.DISPLAY_SIZE, level = 0,
-        hardGateOnly = provisionalConnected
+        hardGateOnly = provisionalConnected,
+        topFiveGuard = true
     )
     val displayCount = selected.size
     if (provisionalConnected) {
@@ -831,15 +1022,25 @@ fun rankQueue(
         // lolos gerbang tapi tidak terpilih (batas channel/
         // artis/topik) bukan ditahan dan tidak boleh menggelem-
         // bungkan notice/log heldReserve.
-        val held = pool.filter { !it.hardGatePass }
+        val heldEntries = pool.filter { !it.hardGatePass }
             .sortedByDescending { it.baseScore }
             .take(QueueLimits.RESERVE_SIZE)
-            .map { it.video }
         return QueueResult(
             display = selected.map { it.video },
             reserve = emptyList(),
             reserveRelaxation = 0,
-            heldReserve = held
+            heldReserve = heldEntries.map { it.video },
+            diagnostics = selected.mapIndexed { index, entry ->
+                QueueDiagnostic(
+                    entry.video.title, entry.source,
+                    "tampil#$index", entry.leakGuard, entry.parts
+                )
+            } + heldEntries.mapIndexed { index, entry ->
+                QueueDiagnostic(
+                    entry.video.title, entry.source,
+                    "ditahan#$index", entry.leakGuard, entry.parts
+                )
+            }
         )
     }
 
@@ -866,7 +1067,18 @@ fun rankQueue(
     return QueueResult(
         display = ordered.take(displayCount),
         reserve = ordered.drop(displayCount),
-        reserveRelaxation = relaxationUsed
+        reserveRelaxation = relaxationUsed,
+        diagnostics = selected.mapIndexed { index, entry ->
+            QueueDiagnostic(
+                entry.video.title, entry.source,
+                if (index < displayCount) {
+                    "tampil#$index"
+                } else {
+                    "reserve#${index - displayCount}"
+                },
+                entry.leakGuard, entry.parts
+            )
+        }
     ).also {
         // frozenCount hanya penanda internal; teratas beku selalu
         // di awal display karena selected dimulai dari mereka.

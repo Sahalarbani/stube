@@ -70,11 +70,16 @@ object FeedCache {
     private const val PREFS = "stube_feed_cache"
     private const val MAX_ITEMS = 40
 
-    fun save(context: Context, key: String, videos: List<VideoItem>) {
+    fun save(
+        context: Context,
+        key: String,
+        videos: List<VideoItem>,
+        maxItems: Int = MAX_ITEMS
+    ) {
         if (videos.isEmpty()) return
         runCatching {
             val array = JSONArray()
-            for (video in videos.take(MAX_ITEMS)) {
+            for (video in videos.take(maxItems)) {
                 array.put(
                     JSONObject()
                         .put("url", video.url)
@@ -144,6 +149,82 @@ object FeedCache {
                 }
             }
         }.getOrDefault(emptyList())
+
+    /**
+     * Simpan keadaan varian refresh (Rilis B): pool reserve di
+     * kunci "<key>#pool", meta rotasi (refreshCount, umur pool,
+     * umur tampil, 10 teratas) di "<key>#variant". Hanya
+     * dipanggil sesudah varian SUKSES disusun; kegagalan fetch
+     * tidak menimpa cache (cache jujur).
+     */
+    fun saveVariant(
+        context: Context,
+        key: String,
+        state: FeedVariantState
+    ) {
+        save(
+            context, key + "#pool", state.pool,
+            maxItems = FeedVariantLimits.POOL_SIZE
+        )
+        runCatching {
+            val ages = JSONObject()
+            for ((id, age) in state.shownAges) ages.put(id, age)
+            val shownAt = JSONObject()
+            for ((id, at) in state.shownAtMs) shownAt.put(id, at)
+            val meta = JSONObject()
+                .put("refreshCount", state.refreshCount)
+                .put("fetchedAtMs", state.fetchedAtMs)
+                .put("needsFetch", state.needsFetch)
+                .put("shownAges", ages)
+                .put("shownAtMs", shownAt)
+                .put(
+                    "prevTopIds",
+                    JSONArray(state.prevTopIds)
+                )
+            context.getSharedPreferences(PREFS, Context.MODE_PRIVATE)
+                .edit()
+                .putString(key + "#variant", meta.toString())
+                .apply()
+        }
+    }
+
+    /** Keadaan varian tersimpan; null bila belum pernah ada. */
+    fun loadVariant(
+        context: Context,
+        key: String
+    ): FeedVariantState? = runCatching {
+        val raw = context
+            .getSharedPreferences(PREFS, Context.MODE_PRIVATE)
+            .getString(key + "#variant", null) ?: return null
+        val meta = JSONObject(raw)
+        val agesJson = meta.optJSONObject("shownAges")
+        val ages = mutableMapOf<String, Int>()
+        agesJson?.keys()?.forEach { id ->
+            ages[id] = agesJson.optInt(id)
+        }
+        val shownJson = meta.optJSONObject("shownAtMs")
+        val shownAt = mutableMapOf<String, Long>()
+        shownJson?.keys()?.forEach { id ->
+            shownAt[id] = shownJson.optLong(id)
+        }
+        val prevJson = meta.optJSONArray("prevTopIds")
+        val prevTop = buildList {
+            if (prevJson != null) {
+                for (i in 0 until prevJson.length()) {
+                    add(prevJson.optString(i))
+                }
+            }
+        }.filter { it.isNotBlank() }
+        FeedVariantState(
+            pool = load(context, key + "#pool"),
+            refreshCount = meta.optInt("refreshCount"),
+            fetchedAtMs = meta.optLong("fetchedAtMs"),
+            shownAges = ages,
+            shownAtMs = shownAt,
+            prevTopIds = prevTop,
+            needsFetch = meta.optBoolean("needsFetch", true)
+        )
+    }.getOrNull()
 }
 
 private fun JSONObject.nullableString(key: String): String? =
