@@ -267,6 +267,12 @@ fun STubeApp() {
     var updateJob by remember { mutableStateOf<Job?>(null) }
     var fullscreen by remember { mutableStateOf(false) }
     var category by remember { mutableStateOf(Categories.first()) }
+    // Sesi aplikasi ini: minat sesaat dipisah dari profil jangka
+    // panjang. Sumber daftar/putar dicatat sebagai sinyal selera.
+    val sessionId = remember { java.util.UUID.randomUUID().toString() }
+    var listSource by remember { mutableStateOf(PlaySource.MANUAL) }
+    var currentSource by remember { mutableStateOf(PlaySource.MANUAL) }
+    var playStartedAt by remember { mutableStateOf(0L) }
     var tab by remember { mutableStateOf(AppTab.BERANDA) }
     var webOpened by remember { mutableStateOf(false) }
     var lastWebTab by remember { mutableStateOf(AppTab.SARAN) }
@@ -297,9 +303,10 @@ fun STubeApp() {
     }
 
     fun loadCategory(item: Category) {
+        listSource = PlaySource.MANUAL
         val q = item.query
         when {
-            item.personal -> load { PersonalFeedRepo.load() }
+            item.personal -> load { PersonalFeedRepo.load(sessionId) }
             q == null -> load { ExtractorRepo.trending() }
             else -> load { ExtractorRepo.search(q) }
         }
@@ -308,9 +315,12 @@ fun STubeApp() {
     fun open(
         video: VideoItem,
         newQueue: List<VideoItem>? = null,
-        newIndex: Int = -1
+        newIndex: Int = -1,
+        source: PlaySource = PlaySource.MANUAL
     ) {
         if (opening) return
+        currentSource = source
+        playStartedAt = System.currentTimeMillis()
         if (newQueue != null) {
             queue = newQueue
             queueIndex = newIndex
@@ -328,7 +338,8 @@ fun STubeApp() {
                 // Catat ke database lokal + ambil posisi resume.
                 // IO singkat; gagal DB = resume 0, video tetap jalan.
                 val resumeMs = withContext(Dispatchers.IO) {
-                    LocalDb.recordPlayStart(resolved)
+                    LocalDb.recordImpressionClick(video.url)
+                    LocalDb.recordPlayStart(resolved, source, sessionId)
                 }
                 PlayerController.play(context, resolved, resumeMs)
                 refreshHistory()
@@ -350,13 +361,28 @@ fun STubeApp() {
     }
 
     fun openFromList(video: VideoItem) {
-        val index = videos.indexOfFirst { it.url == video.url }
-        open(video, videos, index)
+        // Berikutnya anti-bosan: bukan antrean mentah daftar yang
+        // diketuk (penuh varian judul sama), tapi disusun ulang
+        // beragam dengan video pilihan sebagai kepala.
+        val rest = videos.filter { it.url != video.url }
+        open(
+            video,
+            listOf(video) + diversifyQueue(rest),
+            0,
+            source = listSource
+        )
     }
 
-    fun playNext() {
+    fun playNext(autoplay: Boolean = false) {
         val next = queue.getOrNull(queueIndex + 1) ?: return
-        open(next, queue, queueIndex + 1)
+        open(
+            next, queue, queueIndex + 1,
+            source = if (autoplay) {
+                PlaySource.AUTOPLAY
+            } else {
+                PlaySource.MANUAL
+            }
+        )
     }
 
     fun playPrevious() {
@@ -375,7 +401,14 @@ fun STubeApp() {
             viewCount = 0,
             thumbnail = null
         )
-        open(current, listOf(current) + videos.filter { it.url != current.url }, 0)
+        open(
+            current,
+            listOf(current) + diversifyQueue(
+                videos.filter { it.url != current.url }
+            ),
+            0,
+            source = PlaySource.WEB
+        )
     }
 
     fun submitSearch(raw: String = query) {
@@ -386,6 +419,7 @@ fun STubeApp() {
         searchHistory = SearchHistoryStore.add(context, q)
         scope.launch(Dispatchers.IO) { LocalDb.recordSearch(q) }
         focusManager.clearFocus()
+        listSource = PlaySource.SEARCH
         tab = AppTab.BERANDA
         category = Categories.first()
         load { ExtractorRepo.search(q) }
@@ -483,7 +517,7 @@ fun STubeApp() {
     }
 
     LaunchedEffect(Unit) {
-        load { PersonalFeedRepo.load() }
+        load { PersonalFeedRepo.load(sessionId) }
         refreshHistory()
         Updater.check()?.let { update = UpdateUiState.Available(it) }
     }
@@ -531,13 +565,28 @@ fun STubeApp() {
                 .takeIf { it.url == url }?.positionMs
                 ?: lastKnownPositionMs
             val delta = sessionSec - persistedSec
-            val quickSkip = sessionSec in 1..14 &&
-                handledCompletedUrl != url
+            val completed = handledCompletedUrl == url
+            // Ditinggal sebelum selesai dan belum lama = skip,
+            // detik persisnya dicatat (bukan cuma <15 detik).
+            val skipped = !completed && sessionSec in 1..39
+            val source = currentSource
+            val startedAt = playStartedAt
             withContext(NonCancellable + Dispatchers.IO) {
                 if (position >= 0 || delta > 0) {
                     LocalDb.recordProgress(url, position, delta)
                 }
-                if (quickSkip) LocalDb.recordQuickSkip(url)
+                if (skipped) LocalDb.recordSkip(url, sessionSec)
+                if (sessionSec > 0) {
+                    LocalDb.recordPlayEvent(
+                        url = url,
+                        sessionId = sessionId,
+                        source = source,
+                        startedAt = startedAt,
+                        watchedSec = sessionSec,
+                        completed = completed,
+                        skipAtSec = if (skipped) sessionSec else -1
+                    )
+                }
             }
             refreshHistory()
         }
@@ -564,7 +613,7 @@ fun STubeApp() {
             queueIndex + 1 < queue.size
         ) {
             handledEndedUrl = playerState.url
-            playNext()
+            playNext(autoplay = true)
         }
     }
 
@@ -847,7 +896,18 @@ fun STubeApp() {
                         verticalArrangement = Arrangement.spacedBy(Tokens.SpaceMd)
                     ) {
                         items(videos, key = { it.url }) { video ->
-                            VideoCard(video) { openFromList(video) }
+                            VideoCard(
+                                video = video,
+                                onClick = { openFromList(video) },
+                                onNotInterested = {
+                                    videos = videos.filter {
+                                        it.url != video.url
+                                    }
+                                    scope.launch(Dispatchers.IO) {
+                                        LocalDb.recordNotInterested(video)
+                                    }
+                                }
+                            )
                         }
                         item { Spacer(Modifier.height(Tokens.BottomClearance)) }
                     }
@@ -863,12 +923,16 @@ fun STubeApp() {
                     HistoryPage(
                         records = historyRecords,
                         onOpen = { record ->
-                            val items = historyRecords
+                            val picked = record.toVideoItem()
+                            val rest = historyRecords
                                 .map { rec -> rec.toVideoItem() }
-                            val index = items.indexOfFirst { item ->
-                                item.url == record.url
-                            }
-                            open(record.toVideoItem(), items, index)
+                                .filter { it.url != picked.url }
+                            open(
+                                picked,
+                                listOf(picked) + diversifyQueue(rest),
+                                0,
+                                source = PlaySource.HISTORY
+                            )
                         },
                         onDelete = { record ->
                             scope.launch(Dispatchers.IO) {
@@ -1405,7 +1469,11 @@ fun HistoryPage(
 }
 
 @Composable
-fun VideoCard(video: VideoItem, onClick: () -> Unit) {
+fun VideoCard(
+    video: VideoItem,
+    onClick: () -> Unit,
+    onNotInterested: (() -> Unit)? = null
+) {
     GlassCard(
         modifier = Modifier
             .fillMaxWidth()
@@ -1475,6 +1543,15 @@ fun VideoCard(video: VideoItem, onClick: () -> Unit) {
                         fontSize = Tokens.TextCaption,
                         maxLines = 1,
                         overflow = TextOverflow.Ellipsis
+                    )
+                }
+            }
+            if (onNotInterested != null) {
+                TextButton(onClick = onNotInterested) {
+                    Text(
+                        "Tidak tertarik",
+                        color = Tokens.TextSecondary,
+                        fontSize = Tokens.TextCaption
                     )
                 }
             }

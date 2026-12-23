@@ -104,7 +104,8 @@ class PersonalFeedTest {
         )
         val mixed = interleaveTrending(personal, trending, profile)
         assertEquals(7, mixed.size)
-        assertEquals("Sedang ramai", mixed[6].reason)
+        // Eksplorasi tiap 4 (v0.8.0, lebih berani dari tiap 6).
+        assertEquals("Sedang ramai", mixed[4].reason)
     }
 
     @Test
@@ -137,5 +138,152 @@ class PersonalFeedTest {
         assertEquals(original.title, restored?.title)
         assertEquals(original.totalWatchedSec, restored?.totalWatchedSec)
         assertTrue(syncQueryKey("slank lirik").none { it in ".#$[]/" })
+    }
+
+    @Test
+    fun varianJudulSamaMenyusutMaksDuaDiAtas() {
+        // Kasus nyata screenshot user 2026-12-23: semua varian
+        // "DJ SALAHKAH KITA" memenuhi saran + Berikutnya.
+        val history = listOf(
+            record(
+                "aaaaaaaaaaa",
+                "DJ SALAHKAH KITA SOUND VIRAL TIK TOK", "RAFI INOCI"
+            )
+        )
+        val profile = buildTasteProfile(history, emptyList(), now)
+        val candidates = listOf(
+            item(
+                "bbbbbbbbbbb",
+                "DJ FUNKOT SALAHKAH KITA CINTA TAK DAPAT DITEBAK",
+                "DJ Hamda Fvnky"
+            ),
+            item(
+                "ccccccccccc",
+                "DJ SALAH KAH KITA FYP TIKTOK V2 BOOTLEG",
+                "Imam Sidik"
+            ),
+            item(
+                "ddddddddddd",
+                "DJ SALAHKAH KITA ADAKAH YANG HILANG SLOW BASS",
+                "CUTIE YETE"
+            ),
+            item(
+                "eeeeeeeeeee",
+                "BREAKBEAT SALAHKAH KITA CLASSIC", "Rizz Remixer"
+            ),
+            item("fffffffffff", "Slank - Terlalu Manis Lirik", "Slank"),
+            item("ggggggggggg", "Iwan Fals - Bento Lirik", "Iwan Fals"),
+            item("hhhhhhhhhhh", "Dewa 19 - Kangen Lirik", "Dewa 19")
+        )
+        val ranked = rankCandidates(candidates, profile) { null }
+        val variantsInTop = ranked.take(5).count {
+            titleSimilarity(it.title, "SALAHKAH KITA") >= 0.45 ||
+                it.title.contains("SALAH", ignoreCase = true)
+        }
+        assertTrue(
+            "varian di 5 teratas harus maks 2, dapat $variantsInTop: " +
+                ranked.take(5).map { it.title },
+            variantsInTop <= 2
+        )
+        // Antrean Berikutnya juga tidak boleh judul sama semua.
+        val queue = diversifyQueue(candidates)
+        val queueVariants = queue.take(5).count {
+            it.title.contains("SALAH", ignoreCase = true)
+        }
+        assertTrue(queueVariants <= 2)
+    }
+
+    @Test
+    fun autoplayLebihKecilDariManual() {
+        val manual = record("aaaaaaaaaaa", "Lagu A", "ChannelA")
+            .copy(manualPlays = 1, lastSource = "manual")
+        val autoplay = record("bbbbbbbbbbb", "Lagu A", "ChannelA")
+            .copy(autoplayPlays = 1, lastSource = "autoplay")
+        assertTrue(watchWeight(manual, now) > watchWeight(autoplay, now))
+        assertTrue(sourceFactor(autoplay) < sourceFactor(manual))
+    }
+
+    @Test
+    fun tidakTertarikMenurunkanDanMembuang() {
+        val history = listOf(
+            record("aaaaaaaaaaa", "DJ Salahkah Kita", "RAFI INOCI")
+        )
+        val feedback = listOf(
+            NotInterestedRecord(
+                videoId = "bbbbbbbbbbb",
+                title = "DJ Salahkah Kita Remix",
+                uploader = "Channel Lain",
+                createdAt = now
+            )
+        )
+        val profile = buildTasteProfile(
+            history, emptyList(), now, notInterested = feedback
+        )
+        val ranked = rankCandidates(
+            listOf(
+                item("bbbbbbbbbbb", "DJ Salahkah Kita Remix", "Channel Lain"),
+                item("ccccccccccc", "Slank - Virus Lirik", "Slank")
+            ),
+            profile
+        ) { null }
+        assertEquals(1, ranked.size)
+        assertEquals(
+            "https://www.youtube.com/watch?v=ccccccccccc",
+            ranked.first().url
+        )
+        // Topiknya ikut turun, bukan cuma videonya.
+        assertTrue((profile.tokenWeights["salahkah"] ?: 0.0) < 0.0)
+    }
+
+    @Test
+    fun impresiTanpaKetukMenurunkanSkor() {
+        val history = listOf(
+            record("aaaaaaaaaaa", "Slank - Terlalu Manis", "Slank")
+        )
+        val ignored = ImpressionRecord(
+            videoId = "bbbbbbbbbbb", title = "Slank - Virus",
+            uploader = "Slank", impressionCount = 6, clickCount = 0,
+            lastImpressionAt = now
+        )
+        val profile = buildTasteProfile(
+            history, emptyList(), now, impressions = listOf(ignored)
+        )
+        val video = item("bbbbbbbbbbb", "Slank - Virus", "Slank")
+        val plain = buildTasteProfile(history, emptyList(), now)
+        assertTrue(
+            candidateScore(video, profile) <
+                candidateScore(video, plain)
+        )
+    }
+
+    @Test
+    fun capBobotSatuLaguTidakMenguasai() {
+        val heavy = record(
+            "aaaaaaaaaaa", "DJ Salahkah Kita", "RAFI INOCI",
+            watchedSec = 100_000, completed = 50
+        ).copy(playCount = 50, replayCount = 50, manualPlays = 50)
+        assertTrue(watchWeight(heavy, now) <= 4.0)
+        val profile = buildTasteProfile(listOf(heavy), emptyList(), now)
+        assertTrue(
+            (profile.tokenWeights["salahkah"] ?: 0.0) <= 3.0
+        )
+        assertTrue(
+            (profile.channelWeights["rafi inoci"] ?: 0.0) <= 4.0
+        )
+    }
+
+    @Test
+    fun batasPerChannel() {
+        val history = listOf(
+            record("aaaaaaaaaaa", "Slank - Terlalu Manis", "Slank")
+        )
+        val profile = buildTasteProfile(history, emptyList(), now)
+        val candidates = (1..8).map {
+            item("slankvideo$it", "Slank Lagu Nomor $it Berbeda", "Slank")
+        } + item("lainvideo01", "Iwan Fals - Bento", "Iwan Fals")
+        val ranked = rankCandidates(candidates, profile) { null }
+        val slankInTop5 = ranked.take(5).count { it.uploader == "Slank" }
+        assertTrue("Slank di 5 teratas maks 3, dapat $slankInTop5",
+            slankInTop5 <= 3)
     }
 }

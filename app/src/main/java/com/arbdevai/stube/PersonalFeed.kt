@@ -5,29 +5,42 @@ import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.async
 import kotlinx.coroutines.coroutineScope
 import kotlinx.coroutines.withContext
+import kotlin.math.abs
 import kotlin.math.ln
 import kotlin.math.max
+import kotlin.math.min
 
 /**
- * Beranda personal dari perilaku lokal (keputusan user 2026-12-23:
- * database sendiri mencatat perilaku, Beranda belajar dari yang
- * benar-benar ditonton di STube — bukan trending umum, bukan
- * menunggu akun Google).
+ * Beranda personal dari perilaku lokal (keputusan user 2026-12-23).
  *
- * Alur: profil selera dibangun dari watch_history + search_log
- * (channel affinity, kata judul/pencarian, completion, recency
- * decay). Kandidat diambil dari video terkait (related) 3 tontonan
- * terkuat terakhir + pencarian teratas + trending sebagai selingan.
- * Kandidat yang sudah ditonton disaring, sisanya diurut skor.
+ * v0.8.0 sinyal lengkap + anti-bosan. Bukti kegagalan v0.7.x:
+ * screenshot user, saran + Berikutnya penuh varian judul sama
+ * ("DJ SALAHKAH KITA..." semua). Akar: profil kecil didominasi satu
+ * lagu, skor kata judul menjumlah tanpa cap, dedup hanya videoId,
+ * tanpa penalti kemiripan/batas channel, autoplay dicatat sama
+ * kuat dengan pilihan manual (lingkaran umpan balik).
  *
- * Bagian skor murni (tanpa Android) agar bisa di-unit-test di JVM;
- * bagian ambil kandidat memakai extractor yang sudah ada.
+ * Perbaikan konsep (tanpa Rust: masalahnya data+rumus, bukan
+ * compute; menyusun 100 kandidat itu milidetik di Kotlin):
+ * - sumber putar berbobot: manual/pencarian penuh, autoplay kecil;
+ * - cap bobot per video, per kata, per channel;
+ * - dua ingatan: profil jangka panjang + minat sesi ini (kecil);
+ * - sinyal negatif: skip persis, impresi tanpa ketuk, tidak tertarik;
+ * - penyusunan gaya MMR: penalti kemiripan judul/channel terhadap
+ *   yang sudah terpilih, dedup inti judul maks 2 varian, batas
+ *   per channel, selingan eksplorasi tiap 4.
+ *
+ * Bagian skor murni (tanpa Android) agar bisa di-unit-test di JVM.
  */
 data class TasteProfile(
     val channelWeights: Map<String, Double>,
     val tokenWeights: Map<String, Double>,
     val watchedIds: Set<String>,
-    val topSearches: List<String>
+    val topSearches: List<String>,
+    val excludedIds: Set<String> = emptySet(),
+    val impressionPenalties: Map<String, Double> = emptyMap(),
+    val sessionTokenWeights: Map<String, Double> = emptyMap(),
+    val sessionChannelWeights: Map<String, Double> = emptyMap()
 ) {
     val isCold: Boolean get() = channelWeights.isEmpty()
 }
@@ -36,8 +49,13 @@ private val StopWords = setOf(
     "yang", "dan", "di", "ke", "dari", "untuk", "dengan", "ini",
     "itu", "the", "a", "an", "of", "to", "in", "on", "official",
     "video", "music", "audio", "lyrics", "lirik", "full", "hd",
-    "ft", "feat", "cover", "version", "terbaru", "2024", "2025",
-    "2026"
+    "ft", "feat", "cover", "version", "versi", "terbaru",
+    "2024", "2025", "2026",
+    // Kata genre/format: bukan identitas lagu, jangan jadi selera
+    // yang menggelembungkan semua varian DJ/remix/viral.
+    "dj", "remix", "viral", "tiktok", "tik", "tok", "sound",
+    "fyp", "funkot", "breakbeat", "bootleg", "slow", "bass",
+    "jedag", "jedug", "fullbass", "horeg", "terbaru"
 )
 
 /** Kata bermakna dari judul/query: huruf kecil, >= 3 huruf, bukan stopword. */
@@ -46,10 +64,44 @@ fun tasteTokens(text: String): List<String> =
         .split(Regex("[^a-z0-9]+"))
         .filter { it.length >= 3 && it !in StopWords }
 
-/** Bobot satu tontonan: lama ditonton + selesai - skip cepat, meluruh umur. */
+/** Inti judul untuk dedup varian lagu yang sama. */
+fun titleCoreTokens(title: String): Set<String> =
+    tasteTokens(title).toSet()
+
+/**
+ * Kemiripan inti judul 0..1 (containment: irisan / inti terkecil).
+ * "DJ SALAHKAH KITA SOUND VIRAL" vs "DJ FUNKOT SALAHKAH KITA ..."
+ * berbagi inti {salahkah, kita} -> kemiripan tinggi.
+ */
+fun titleSimilarity(a: String, b: String): Double {
+    val coreA = titleCoreTokens(a)
+    val coreB = titleCoreTokens(b)
+    if (coreA.isEmpty() || coreB.isEmpty()) return 0.0
+    val shared = coreA.intersect(coreB).size
+    return shared.toDouble() / min(coreA.size, coreB.size)
+}
+
+/** Faktor sumber: komposisi putaran manual vs autoplay dsb. */
+fun sourceFactor(record: WatchRecord): Double {
+    val counted = record.manualPlays + record.autoplayPlays +
+        record.searchPlays + record.historyPlays + record.webPlays
+    if (counted <= 0) {
+        return PlaySource.fromKey(record.lastSource).weightFactor
+    }
+    val weighted = record.manualPlays * PlaySource.MANUAL.weightFactor +
+        record.searchPlays * PlaySource.SEARCH.weightFactor +
+        record.historyPlays * PlaySource.HISTORY.weightFactor +
+        record.webPlays * PlaySource.WEB.weightFactor +
+        record.autoplayPlays * PlaySource.AUTOPLAY.weightFactor
+    return (weighted / counted).coerceIn(0.1, 1.0)
+}
+
+/**
+ * Bobot satu tontonan, di-cap agar satu lagu tidak menguasai
+ * profil. Skip persis: makin cepat ditinggal makin negatif.
+ */
 fun watchWeight(record: WatchRecord, nowMs: Long): Double {
     val ageDays = max(0.0, (nowMs - record.lastWatchedAt) / 86_400_000.0)
-    // Half-life ~14 hari: selera lama tetap diingat, yang baru menang.
     val decay = Math.pow(0.5, ageDays / 14.0)
     val completion = if (record.durationSec > 0) {
         (record.totalWatchedSec.toDouble() / record.durationSec)
@@ -57,31 +109,67 @@ fun watchWeight(record: WatchRecord, nowMs: Long): Double {
     } else {
         0.0
     }
+    val skipPenalty = when {
+        record.skipCount <= 0 -> 0.0
+        record.lastSkipSec in 0..4 -> 2.0
+        record.lastSkipSec in 5..14 -> 1.2
+        record.lastSkipSec in 15..39 -> 0.5
+        else -> 1.2
+    } * min(record.skipCount, 3)
     val base = 1.0 +
         ln(1.0 + record.totalWatchedSec / 60.0) +
         completion * 1.5 +
-        record.completedCount * 1.0 +
-        (record.playCount - 1).coerceAtLeast(0) * 0.5 -
-        record.skipCount * 1.5
-    return max(0.0, base) * decay
+        min(record.completedCount, 3) * 1.0 +
+        min(record.replayCount, 3) * 1.0 +
+        (record.playCount - 1).coerceIn(0, 3) * 0.5 -
+        skipPenalty
+    // Cap keras per video + faktor sumber (autoplay kecil).
+    return max(0.0, base).coerceAtMost(4.0) *
+        sourceFactor(record) * decay
 }
 
 fun buildTasteProfile(
     history: List<WatchRecord>,
     searches: List<SearchRecord>,
-    nowMs: Long
+    nowMs: Long,
+    impressions: List<ImpressionRecord> = emptyList(),
+    notInterested: List<NotInterestedRecord> = emptyList(),
+    sessionId: String = "",
+    nowHour: Int = -1
 ): TasteProfile {
     val channels = mutableMapOf<String, Double>()
     val tokens = mutableMapOf<String, Double>()
+    val sessionChannels = mutableMapOf<String, Double>()
+    val sessionTokens = mutableMapOf<String, Double>()
     for (record in history) {
         val weight = watchWeight(record, nowMs)
         if (weight <= 0.0) continue
+        // Jam mirip (±2 jam) sedikit lebih relevan, bukan penentu.
+        val hourBoost = if (nowHour >= 0 && record.lastHour >= 0) {
+            val diff = abs(nowHour - record.lastHour)
+            if (min(diff, 24 - diff) <= 2) 1.15 else 1.0
+        } else {
+            1.0
+        }
+        val w = weight * hourBoost
         val channel = record.uploader.trim().lowercase()
         if (channel.isNotBlank()) {
-            channels[channel] = (channels[channel] ?: 0.0) + weight
+            channels[channel] = (channels[channel] ?: 0.0) + w
         }
         for (token in tasteTokens(record.title).distinct()) {
-            tokens[token] = (tokens[token] ?: 0.0) + weight * 0.6
+            tokens[token] = (tokens[token] ?: 0.0) + w * 0.6
+        }
+        // Minat sesi ini dipisah dan dibatasi kecil: satu lagu
+        // barusan tidak boleh menguasai Beranda.
+        if (sessionId.isNotBlank() && record.lastSessionId == sessionId) {
+            if (channel.isNotBlank()) {
+                sessionChannels[channel] =
+                    (sessionChannels[channel] ?: 0.0) + w * 0.35
+            }
+            for (token in tasteTokens(record.title).distinct()) {
+                sessionTokens[token] =
+                    (sessionTokens[token] ?: 0.0) + w * 0.2
+            }
         }
     }
     val sortedSearches = searches.sortedByDescending {
@@ -95,32 +183,125 @@ fun buildTasteProfile(
             tokens[token] = (tokens[token] ?: 0.0) + weight * 0.8
         }
     }
+    // "Tidak tertarik" eksplisit mengalahkan tebakan: topik turun
+    // kuat, channel turun sedang, video itu sendiri dibuang.
+    for (feedback in notInterested) {
+        for (token in tasteTokens(feedback.title).distinct()) {
+            tokens[token] = (tokens[token] ?: 0.0) - 3.0
+        }
+        val channel = feedback.uploader.trim().lowercase()
+        if (channel.isNotBlank()) {
+            channels[channel] = (channels[channel] ?: 0.0) - 2.0
+        }
+    }
+    // Impresi tanpa ketuk berulang = bosan. Klik membatalkan.
+    val penalties = mutableMapOf<String, Double>()
+    for (impression in impressions) {
+        val ignored = impression.impressionCount - impression.clickCount * 2
+        if (ignored >= 3) {
+            penalties[impression.videoId] =
+                min(3.0, (ignored - 2) * 0.8)
+        }
+    }
     return TasteProfile(
-        channelWeights = channels,
-        tokenWeights = tokens,
+        channelWeights = channels.mapValues {
+            it.value.coerceIn(-3.0, 4.0)
+        },
+        tokenWeights = tokens.mapValues {
+            it.value.coerceIn(-4.0, 3.0)
+        },
         watchedIds = history.map { it.videoId }.toSet(),
-        topSearches = sortedSearches.take(3).map { it.query }
+        topSearches = sortedSearches.take(3).map { it.query },
+        excludedIds = notInterested.map { it.videoId }.toSet(),
+        impressionPenalties = penalties,
+        sessionTokenWeights = sessionTokens.mapValues {
+            it.value.coerceAtMost(1.0)
+        },
+        sessionChannelWeights = sessionChannels.mapValues {
+            it.value.coerceAtMost(1.0)
+        }
     )
 }
 
-/** Skor satu kandidat terhadap profil; makin besar makin cocok. */
+/** Skor kandidat; kontribusi kata/channel di-cap, bukan menjumlah bebas. */
 fun candidateScore(video: VideoItem, profile: TasteProfile): Double {
-    var score = 0.0
     val channel = video.uploader.trim().lowercase()
-    score += (profile.channelWeights[channel] ?: 0.0) * 3.0
+    var score = ((profile.channelWeights[channel] ?: 0.0) * 2.0)
+        .coerceIn(-6.0, 6.0)
+    var tokenScore = 0.0
     for (token in tasteTokens(video.title).distinct()) {
-        score += profile.tokenWeights[token] ?: 0.0
+        tokenScore += profile.tokenWeights[token] ?: 0.0
+        tokenScore += profile.sessionTokenWeights[token] ?: 0.0
     }
-    // Sedikit dorongan popularitas agar seri tidak acak total.
+    score += tokenScore.coerceIn(-6.0, 3.5)
+    score += ((profile.sessionChannelWeights[channel] ?: 0.0) * 1.0)
+        .coerceAtMost(1.0)
+    val id = videoIdOf(video.url)
+    if (id != null) score -= profile.impressionPenalties[id] ?: 0.0
     if (video.viewCount > 0) score += ln(1.0 + video.viewCount) * 0.05
     if (video.isLive) score -= 1.0
     return score
 }
 
 /**
- * Urutkan kandidat: buang yang sudah ditonton + duplikat, skor
- * tertinggi dulu. [reasonFor] memberi alasan jujur per video
- * ("Sering kamu tonton: X" / "Mirip pencarianmu" / null).
+ * Penyusunan anti-bosan gaya MMR: pilih satu per satu, kandidat
+ * yang judul/channel-nya mirip dengan yang sudah terpilih kena
+ * penalti. Batas keras: maks 2 varian inti judul sama, maks 3
+ * per channel; bila semua sisa melanggar, batas dilonggarkan
+ * agar daftar tidak kosong.
+ */
+fun diversify(
+    scored: List<Pair<VideoItem, Double>>,
+    maxSameCore: Int = 2,
+    maxPerChannel: Int = 3
+): List<VideoItem> {
+    val remaining = scored.toMutableList()
+    val selected = mutableListOf<VideoItem>()
+    while (remaining.isNotEmpty()) {
+        var bestIndex = -1
+        var bestAdjusted = Double.NEGATIVE_INFINITY
+        var fallbackIndex = -1
+        var fallbackAdjusted = Double.NEGATIVE_INFINITY
+        for ((index, pair) in remaining.withIndex()) {
+            val (video, score) = pair
+            val channel = video.uploader.trim().lowercase()
+            val channelCount = selected.count {
+                it.uploader.trim().lowercase() == channel &&
+                    channel.isNotBlank()
+            }
+            val maxSimilarity = selected.maxOfOrNull {
+                titleSimilarity(video.title, it.title)
+            } ?: 0.0
+            val sameCoreCount = selected.count {
+                titleSimilarity(video.title, it.title) >= 0.45
+            }
+            val adjusted = score -
+                maxSimilarity * 6.0 -
+                channelCount * 1.5
+            if (adjusted > fallbackAdjusted) {
+                fallbackAdjusted = adjusted
+                fallbackIndex = index
+            }
+            if (sameCoreCount >= maxSameCore ||
+                channelCount >= maxPerChannel
+            ) {
+                continue
+            }
+            if (adjusted > bestAdjusted) {
+                bestAdjusted = adjusted
+                bestIndex = index
+            }
+        }
+        val pick = if (bestIndex >= 0) bestIndex else fallbackIndex
+        if (pick < 0) break
+        selected.add(remaining.removeAt(pick).first)
+    }
+    return selected
+}
+
+/**
+ * Urutkan kandidat personal: buang sudah ditonton, tidak-tertarik,
+ * duplikat ID; skor lalu susun anti-bosan.
  */
 fun rankCandidates(
     candidates: List<VideoItem>,
@@ -128,32 +309,48 @@ fun rankCandidates(
     reasonFor: (VideoItem) -> String?
 ): List<VideoItem> {
     val seen = mutableSetOf<String>()
-    return candidates
+    val scored = candidates
         .filter { video ->
             val id = videoIdOf(video.url)
-            id != null && id !in profile.watchedIds && seen.add(id)
+            id != null && id !in profile.watchedIds &&
+                id !in profile.excludedIds && seen.add(id)
         }
         .map { it to candidateScore(it, profile) }
-        .sortedByDescending { it.second }
-        .map { (video, _) -> video.copy(reason = reasonFor(video)) }
+    return diversify(scored).map { video ->
+        video.copy(reason = reasonFor(video))
+    }
 }
 
 /**
- * Selingi daftar personal dengan trending (tiap posisi ke-6) agar
- * Beranda tidak jadi gelembung sempit dan tetap ada yang baru.
- * Trending yang sudah ditonton/duplikat tetap disaring.
+ * Berikutnya anti-bosan: antrean bukan daftar mentah judul sama.
+ * Urutan asal dipertahankan sebagai skor menurun, lalu MMR.
  */
+fun diversifyQueue(videos: List<VideoItem>): List<VideoItem> {
+    val seen = mutableSetOf<String>()
+    val scored = videos
+        .filter { video ->
+            val id = videoIdOf(video.url)
+            id == null || seen.add(id)
+        }
+        .mapIndexed { index, video ->
+            video to (videos.size - index).toDouble()
+        }
+    return diversify(scored)
+}
+
+/** Selingi eksplorasi/trending tiap 4 agar tidak jadi gelembung. */
 fun interleaveTrending(
     personal: List<VideoItem>,
     trending: List<VideoItem>,
     profile: TasteProfile,
-    every: Int = 6
+    every: Int = 4
 ): List<VideoItem> {
     if (personal.isEmpty()) return trending
     val usedIds = personal.mapNotNull { videoIdOf(it.url) }.toMutableSet()
     val fresh = trending.filter { video ->
         val id = videoIdOf(video.url)
-        id != null && id !in profile.watchedIds && usedIds.add(id)
+        id != null && id !in profile.watchedIds &&
+            id !in profile.excludedIds && usedIds.add(id)
     }.map { it.copy(reason = "Sedang ramai") }
     if (fresh.isEmpty()) return personal
     val result = mutableListOf<VideoItem>()
@@ -170,103 +367,127 @@ fun interleaveTrending(
 object PersonalFeedRepo {
     private const val TAG = "STubeFeed"
 
-    /**
-     * Susun Beranda personal. Cold start (belum ada tontonan):
-     * pencarian teratas bila ada, dicampur trending; benar-benar
-     * kosong = trending apa adanya (jujur, belum kenal user).
-     * Kegagalan satu sumber tidak menjatuhkan sumber lain; hanya
-     * bila semua gagal exception dilempar ke UI.
-     */
-    suspend fun load(): List<VideoItem> = withContext(Dispatchers.IO) {
-        val now = System.currentTimeMillis()
-        val history = LocalDb.history(200)
-        val searches = LocalDb.searches(50)
-        val profile = buildTasteProfile(history, searches, now)
+    suspend fun load(sessionId: String = ""): List<VideoItem> =
+        withContext(Dispatchers.IO) {
+            val now = System.currentTimeMillis()
+            val history = LocalDb.history(200)
+            val searches = LocalDb.searches(50)
+            val profile = buildTasteProfile(
+                history = history,
+                searches = searches,
+                nowMs = now,
+                impressions = LocalDb.impressions(),
+                notInterested = LocalDb.notInterested(),
+                sessionId = sessionId,
+                nowHour = java.util.Calendar.getInstance()
+                    .get(java.util.Calendar.HOUR_OF_DAY)
+            )
 
-        if (profile.isCold && profile.topSearches.isEmpty()) {
-            return@withContext ExtractorRepo.trending()
-        }
-
-        // Benih related: 3 tontonan berbobot tertinggi yang cukup
-        // lama ditonton (bukan skip), agar related-nya relevan.
-        val seeds = history
-            .filter { it.totalWatchedSec >= 30 }
-            .sortedByDescending { watchWeight(it, now) }
-            .take(3)
-
-        coroutineScope {
-            val relatedJobs = seeds.map { seed ->
-                async {
-                    try {
-                        seed to ExtractorRepo.related(seed.url)
-                    } catch (e: Exception) {
-                        Log.w(TAG, "related gagal: ${e.message}")
-                        seed to emptyList()
-                    }
-                }
-            }
-            val searchJobs = profile.topSearches.take(2).map { query ->
-                async {
-                    try {
-                        query to ExtractorRepo.search(query)
-                    } catch (e: Exception) {
-                        Log.w(TAG, "search benih gagal: ${e.message}")
-                        query to emptyList()
-                    }
-                }
-            }
-            val trendingJob = async {
-                try {
-                    ExtractorRepo.trending()
-                } catch (e: Exception) {
-                    Log.w(TAG, "trending gagal: ${e.message}")
-                    emptyList()
-                }
+            if (profile.isCold && profile.topSearches.isEmpty()) {
+                return@withContext ExtractorRepo.trending()
             }
 
-            val seedChannelByVideoId = mutableMapOf<String, String>()
-            val candidates = mutableListOf<VideoItem>()
-            for ((seed, related) in relatedJobs.map { it.await() }) {
-                for (video in related) {
-                    videoIdOf(video.url)?.let { id ->
-                        if (id !in seedChannelByVideoId) {
-                            seedChannelByVideoId[id] = seed.uploader
+            // Benih beragam: tontonan kuat dari inti judul/channel
+            // yang berbeda-beda, bukan 3 varian lagu yang sama.
+            val seeds = mutableListOf<WatchRecord>()
+            for (record in history
+                .filter { it.totalWatchedSec >= 30 }
+                .sortedByDescending { watchWeight(it, now) }) {
+                val duplicate = seeds.any { seed ->
+                    titleSimilarity(record.title, seed.title) >= 0.45 ||
+                        (record.uploader.isNotBlank() &&
+                            record.uploader.equals(
+                                seed.uploader, ignoreCase = true
+                            ))
+                }
+                if (!duplicate) seeds.add(record)
+                if (seeds.size >= 4) break
+            }
+            val favoriteChannel = profile.channelWeights
+                .filter { it.value > 0 }
+                .maxByOrNull { it.value }?.key
+
+            coroutineScope {
+                val relatedJobs = seeds.map { seed ->
+                    async {
+                        try {
+                            seed to ExtractorRepo.related(seed.url)
+                        } catch (e: Exception) {
+                            Log.w(TAG, "related gagal: ${e.message}")
+                            seed to emptyList()
                         }
                     }
-                    candidates.add(video)
                 }
-            }
-            val searchVideoIds = mutableSetOf<String>()
-            for ((_, results) in searchJobs.map { it.await() }) {
-                for (video in results) {
-                    videoIdOf(video.url)?.let { searchVideoIds.add(it) }
-                    candidates.add(video)
+                val searchQueries = (
+                    profile.topSearches.take(2) +
+                        listOfNotNull(favoriteChannel)
+                    ).distinct().take(3)
+                val searchJobs = searchQueries.map { query ->
+                    async {
+                        try {
+                            query to ExtractorRepo.search(query)
+                        } catch (e: Exception) {
+                            Log.w(TAG, "search benih gagal: ${e.message}")
+                            query to emptyList()
+                        }
+                    }
                 }
-            }
-            val trending = trendingJob.await()
+                val trendingJob = async {
+                    try {
+                        ExtractorRepo.trending()
+                    } catch (e: Exception) {
+                        Log.w(TAG, "trending gagal: ${e.message}")
+                        emptyList()
+                    }
+                }
 
-            if (candidates.isEmpty() && trending.isEmpty()) {
-                throw IllegalStateException(
-                    "Tidak ada video yang bisa dimuat"
-                )
-            }
-
-            val ranked = rankCandidates(candidates, profile) { video ->
-                val id = videoIdOf(video.url)
-                val channelWeight = profile.channelWeights[
-                    video.uploader.trim().lowercase()
-                ] ?: 0.0
-                when {
-                    channelWeight >= 2.0 && video.uploader.isNotBlank() ->
-                        "Sering kamu tonton: ${video.uploader}"
-                    id != null && id in searchVideoIds ->
-                        "Mirip pencarianmu"
-                    id != null && seedChannelByVideoId[id] != null ->
-                        "Karena kamu nonton ${seedChannelByVideoId[id]}"
-                    else -> null
+                val seedChannelByVideoId = mutableMapOf<String, String>()
+                val candidates = mutableListOf<VideoItem>()
+                for ((seed, related) in relatedJobs.map { it.await() }) {
+                    for (video in related) {
+                        videoIdOf(video.url)?.let { id ->
+                            if (id !in seedChannelByVideoId) {
+                                seedChannelByVideoId[id] = seed.uploader
+                            }
+                        }
+                        candidates.add(video)
+                    }
                 }
+                val searchVideoIds = mutableSetOf<String>()
+                for ((_, results) in searchJobs.map { it.await() }) {
+                    for (video in results) {
+                        videoIdOf(video.url)?.let { searchVideoIds.add(it) }
+                        candidates.add(video)
+                    }
+                }
+                val trending = trendingJob.await()
+
+                if (candidates.isEmpty() && trending.isEmpty()) {
+                    throw IllegalStateException(
+                        "Tidak ada video yang bisa dimuat"
+                    )
+                }
+
+                val ranked = rankCandidates(candidates, profile) { video ->
+                    val id = videoIdOf(video.url)
+                    val channelWeight = profile.channelWeights[
+                        video.uploader.trim().lowercase()
+                    ] ?: 0.0
+                    when {
+                        channelWeight >= 2.0 &&
+                            video.uploader.isNotBlank() ->
+                            "Sering kamu tonton: ${video.uploader}"
+                        id != null && id in searchVideoIds ->
+                            "Mirip pencarianmu"
+                        id != null && seedChannelByVideoId[id] != null ->
+                            "Karena kamu nonton ${seedChannelByVideoId[id]}"
+                        else -> null
+                    }
+                }
+                val result = interleaveTrending(ranked, trending, profile)
+                // Impresi dicatat sekali per muat daftar personal.
+                LocalDb.recordImpressions(result)
+                result
             }
-            interleaveTrending(ranked, trending, profile)
         }
-    }
 }

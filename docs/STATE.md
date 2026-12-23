@@ -191,3 +191,25 @@
   tambah dependensi Firebase sampai user bilang gas. Persiapan di
   repo (docs/FIREBASE-SYNC.md, firebase/database.rules.json,
   SyncMerge.kt) dibiarkan apa adanya sebagai wishlist.
+
+- v0.8.0 (2026-12-23): sinyal lengkap + anti-bosan, pilihan user
+  setelah diskusi konsep YouTube/TikTok (Rust DITOLAK: masalah
+  data+rumus, bukan compute; tetap Kotlin). Bukti kegagalan:
+  screenshot user saran + Berikutnya penuh varian "DJ SALAHKAH
+  KITA". DB migrasi v1->v2 nyata (ALTER tambah kolom, history
+  tidak di-drop): sumber putar per tontonan (manual/pencarian
+  bobot penuh, autoplay 0.25, riwayat/web 0.8), skip detik
+  persis, replay setelah selesai, jam + sesi, tabel watch_events
+  (per putaran, prune 1000), impressions (sekali per muat daftar
+  personal maks 30, prune 500; tampil berulang tanpa ketuk =
+  penalti bosan), not_interested (tombol "Tidak tertarik" di
+  kartu Beranda, video dibuang + topik turun kuat). Rumus:
+  cap bobot per video 4 / kata 3 / channel 4, kata genre
+  (dj/remix/viral/tiktok/dll) jadi stopword selera, profil sesi
+  dipisah kecil, jam mirip boost 1.15, benih related beragam
+  (inti judul/channel beda, maks 4) + pencarian + channel
+  favorit + trending, penyusunan MMR penalti kemiripan inti
+  judul/channel, dedup varian inti sama maks 2, batas channel
+  maks 3, eksplorasi tiap 4. Berikutnya/autoplay antrean
+  disusun diversifyQueue, bukan daftar mentah. Firebase tetap
+  wishlist ditunda, login WebView tetap.
