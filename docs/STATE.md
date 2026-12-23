@@ -323,3 +323,12 @@
   header hanya tombol buka pencarian.
   (4) Tombol Cek update dihapus dari header, pindah kartu
   Pengaturan di halaman Profil (fungsi manual v0.8.3 sama).
+  Bukti HP 17:09: dumpsys media_session 0 sessions, STube
+  tidak terdeteksi media player Android/panel status bar.
+  Satu akar macet background: player tidak dimiliki
+  MediaSessionService foreground yang benar. Keputusan
+  koordinator: Bagian 2 = media service (naik prioritas),
+  Bagian 3 = resolver anti-403. Ranker v0.9.x murni terpisah
+  player + adapter tipis agar Bagian 2 tidak kerja dua kali.
+  Perbaikan wake-mode/buffer/retry v0.9.1 BUKAN bukti macet
+  beres; akar sesi media belum dikerjakan.
