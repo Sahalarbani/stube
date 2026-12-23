@@ -163,6 +163,69 @@ object PlaybackPolicy {
             preferredHeight
         }
 
+    /**
+     * Cap Auto SATU sumber untuk jalur UI, setAutoQuality, dan
+     * transisi antrean service: kecepatan resolve memberi cap
+     * awal, cap sesi jaringan yang sudah meluruh membatasinya.
+     * Kembali ke Auto tidak boleh melampaui bukti jaringan
+     * hanya karena resolve kali ini cepat.
+     */
+    fun autoCapForResolve(
+        extractionMs: Long,
+        decayedSessionCapHeight: Int
+    ): Int {
+        val fromResolve = when {
+            extractionMs in 1..1_500 -> 720
+            extractionMs > 4_000 -> 360
+            else -> 480
+        }
+        return effectiveAutoCap(
+            fromResolve, decayedSessionCapHeight
+        )
+    }
+
+    /**
+     * Jatah fallback DASH direset saat URL berubah ATAU item
+     * DASH baru dipasang eksplisit (putar ulang video sama
+     * sesudah fallback/gagal kedua). Item progressive hasil
+     * fallback/recovery URL sama TIDAK mereset: itu justru
+     * bukti jatah sudah terpakai. Stop mereset di service.
+     */
+    fun shouldResetDashFallback(
+        previousUrl: String?,
+        url: String,
+        itemIsDash: Boolean
+    ): Boolean = previousUrl != url || itemIsDash
+
+    /**
+     * Tangga resolver SELALU progressive, termasuk FRESH_SAME:
+     * stream segar bukan alasan kembali ke DASH yang baru
+     * gagal/ditolak dalam video ini (anti-loop DASH).
+     */
+    fun recoveryUseDash(step: ResolverPolicy.Step): Boolean =
+        false
+
+    /**
+     * Fallback DASH -> progressive SEKALI per video, posisi
+     * dipertahankan pemanggil, tidak loop: sesudah fallback
+     * item progressive (isDash=false) dan tangga resolver
+     * yang menjaga batasnya. Error transient jaringan tidak
+     * membuang DASH (retry prepare biasa); penolakan HTTP
+     * 403/404/410 masuk tangga resolver yang memang
+     * progressive, jadi di sini hanya error non-transient
+     * lain (parser/decoder/segment) yang memicu fallback.
+     */
+    fun shouldFallbackFromDash(
+        isDash: Boolean,
+        alreadyFellBack: Boolean,
+        playWhenReady: Boolean,
+        errorCode: Int,
+        httpStatus: Int?
+    ): Boolean =
+        isDash && !alreadyFellBack && playWhenReady &&
+            !isTransientError(errorCode, httpStatus) &&
+            httpStatus !in setOf(403, 404, 410)
+
     fun shouldStopOnTaskRemoved(
         playWhenReady: Boolean,
         mediaItemCount: Int

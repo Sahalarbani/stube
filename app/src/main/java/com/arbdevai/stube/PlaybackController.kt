@@ -49,7 +49,13 @@ data class PlayerUiState(
     // Ditampilkan jujur di player, bukan disembunyikan.
     val notificationPermissionDenied: Boolean = false,
     /** Mode kualitas Auto (tersimpan antar sesi). */
-    val qualityAuto: Boolean = true
+    val qualityAuto: Boolean = true,
+    // DASH adaptif aktif: ganti kualitas = cap selector,
+    // bukan setMediaItem. quality = pilihan/cap user,
+    // actualQualityHeight = yang benar-benar diputar
+    // (label pill), bisa di bawah manual maksimum.
+    val isDash: Boolean = false,
+    val actualQualityHeight: Int = 0
 )
 
 /**
@@ -106,16 +112,10 @@ object PlayerController {
         if (!qualityAutoPref) {
             qualityHeightPref
         } else {
-            val fromResolve = when {
-                extractionMs in 1..1_500 -> 720
-                extractionMs > 4_000 -> 360
-                else -> 480
-            }
-            // Cap sesi jaringan yang masih segar membatasi cap
-            // awal video UI berikutnya juga (bukan hanya antrean
-            // service), meluruh naik per 3 menit.
-            PlaybackPolicy.effectiveAutoCap(
-                fromResolve,
+            // Satu rumus dengan service/setAutoQuality: cap
+            // resolve dibatasi cap sesi meluruh.
+            PlaybackPolicy.autoCapForResolve(
+                extractionMs,
                 PlaybackPolicy.decayedSessionCap(
                     autoSessionCapHeight,
                     System.currentTimeMillis() -
@@ -134,6 +134,7 @@ object PlayerController {
     private data class PlayRequest(
         val video: ResolvedVideo,
         val quality: QualityOption,
+        val dashCapHeight: Int = 0,
         val startPositionMs: Long,
         val source: PlaySource = PlaySource.MANUAL,
         val sessionId: String = ""
@@ -204,6 +205,7 @@ object PlayerController {
                 // mengikuti, bukan tertinggal format lama.
                 _state.value = _state.value.copy(
                     quality = qualityOf(item),
+                    isDash = isDashItem(item),
                     buffering = current.playbackState ==
                         Player.STATE_BUFFERING
                 )
@@ -217,6 +219,8 @@ object PlayerController {
                 thumbnail = entry.thumbnail,
                 qualities = emptyList(),
                 quality = qualityOf(item),
+                isDash = isDashItem(item),
+                actualQualityHeight = 0,
                 extractionMs =
                     extras?.getLong(MediaItems.EXTRA_EXTRACTION_MS)
                         ?: 0,
@@ -260,6 +264,11 @@ object PlayerController {
             )
         }
     }
+
+    private fun isDashItem(item: MediaItem): Boolean =
+        !item.mediaMetadata.extras
+            ?.getString(MediaItems.EXTRA_DASH_MPD)
+            .isNullOrBlank()
 
     private fun qualityOf(item: MediaItem): QualityOption? {
         val extras = item.mediaMetadata.extras ?: return null
@@ -461,7 +470,12 @@ object PlayerController {
         val retrying = extras.getBoolean(
             MediaItems.EXTRA_SESSION_RETRYING, false
         )
+        val actual = extras.getInt(
+            MediaItems.EXTRA_SESSION_ACTUAL_HEIGHT,
+            _state.value.actualQualityHeight
+        )
         _state.value = _state.value.copy(
+            actualQualityHeight = actual,
             error = error,
             // Buffering diturunkan dari keadaan nyata, bukan
             // latch lama: retrying ATAU player memang buffering.
@@ -504,6 +518,7 @@ object PlayerController {
             uploader = entry.uploader,
             thumbnail = entry.thumbnail,
             quality = qualityOf(item),
+            isDash = isDashItem(item),
             extractionMs =
                 extras?.getLong(MediaItems.EXTRA_EXTRACTION_MS) ?: 0,
             isPlaying = connected.isPlaying,
@@ -544,8 +559,9 @@ object PlayerController {
     ) {
         resolved = video
         loadQualityPref(context)
+        val cap = qualityCap(video.extractionMs)
         val quality = PlaybackPolicy.pickQuality(
-            video.qualities, qualityCap(video.extractionMs)
+            video.qualities, cap
         )
         if (quality == null) {
             // Daftar kualitas kosong: error jujur, bukan crash.
@@ -565,6 +581,8 @@ object PlayerController {
             thumbnail = video.thumbnail,
             qualities = video.qualities,
             quality = quality,
+            isDash = video.adaptive != null && !video.isLive,
+            actualQualityHeight = 0,
             extractionMs = video.extractionMs,
             buffering = true,
             url = video.url,
@@ -579,7 +597,8 @@ object PlayerController {
             qualityAuto = qualityAutoPref
         )
         desiredPlay = PlayRequest(
-            video, quality, startPositionMs, source, sessionId
+            video, quality, cap, startPositionMs, source,
+            sessionId
         )
         desiredPlayWhenReady = true
         connect(context)
@@ -599,7 +618,10 @@ object PlayerController {
             MediaItems.buildMediaItem(
                 request.video, request.quality,
                 request.source, request.sessionId,
-                request.startPositionMs.coerceAtLeast(0)
+                request.startPositionMs.coerceAtLeast(0),
+                useDash = request.video.adaptive != null &&
+                    !request.video.isLive,
+                dashCapHeight = request.dashCapHeight
             ),
             if (request.video.isLive) {
                 0
@@ -692,24 +714,54 @@ object PlayerController {
         qualityAutoPref = false
         qualityHeightPref = quality.height
         saveQualityPref(context)
+        // Manual = MAKSIMUM (roxmax): DASH cukup ubah cap
+        // track selector, segment berikut menyesuaikan,
+        // buffer tidak dibuang, label aktual mengikuti
+        // session extras. Progressive jalur lama di bawah.
+        val connectedDash = controller
+        if (_state.value.isDash && connectedDash != null &&
+            desiredPlay == null
+        ) {
+            connectedDash.trackSelectionParameters =
+                connectedDash.trackSelectionParameters
+                    .buildUpon()
+                    .setMaxVideoSize(10_000, quality.height)
+                    .build()
+            _state.value = _state.value.copy(
+                quality = quality, qualityAuto = false
+            )
+            Log.i(
+                "STubeDash",
+                "manual maksimum=${quality.height}p " +
+                    "cap selector, tanpa setMediaItem"
+            )
+            return
+        }
         _state.value = _state.value.copy(
             quality = quality, buffering = true,
             qualityAuto = false
         )
         desiredPlay?.let {
-            desiredPlay = it.copy(quality = quality)
+            desiredPlay = it.copy(
+                quality = quality,
+                dashCapHeight = quality.height
+            )
             return
         }
         val connected = controller
         if (connected == null) {
             desiredPlay = PlayRequest(
-                video, quality, _state.value.positionMs
+                video, quality, quality.height,
+                _state.value.positionMs
             )
             connect(context)
             return
         }
         val position = connected.currentPosition
         val wasPlaying = connected.playWhenReady
+        // Progressive (bukan DASH): ganti format memang
+        // setMediaItem, useDash=false bawaan.
+        _state.value = _state.value.copy(isDash = false)
         connected.setMediaItem(
             MediaItems.buildMediaItem(video, quality), position
         )
@@ -723,6 +775,26 @@ object PlayerController {
         saveQualityPref(context)
         _state.value = _state.value.copy(qualityAuto = true)
         val video = resolved ?: return
+        // DASH Auto: cap selector dari kecepatan resolve +
+        // cap sesi, adaptasi selector yang bekerja, tanpa
+        // setMediaItem/buffer reset.
+        val connectedDash = controller
+        if (_state.value.isDash && connectedDash != null &&
+            desiredPlay == null
+        ) {
+            loadQualityPref(context)
+            val cap = qualityCap(video.extractionMs)
+            connectedDash.trackSelectionParameters =
+                connectedDash.trackSelectionParameters
+                    .buildUpon()
+                    .setMaxVideoSize(10_000, cap)
+                    .build()
+            Log.i(
+                "STubeDash",
+                "auto cap selector=${cap}p tanpa setMediaItem"
+            )
+            return
+        }
         val quality = PlaybackPolicy.pickQuality(
             video.qualities, qualityCap(video.extractionMs)
         ) ?: return

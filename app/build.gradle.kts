@@ -13,8 +13,8 @@ android {
         applicationId = "com.arbdevai.stube"
         minSdk = 29
         targetSdk = 36
-        versionCode = 909
-        versionName = "0.9.9"
+        versionCode = 1000
+        versionName = "0.10.0"
     }
 
     lint {
@@ -77,6 +77,7 @@ dependencies {
     implementation(libs.media3.exoplayer)
     implementation(libs.media3.session)
     implementation(libs.media3.ui)
+    implementation(libs.media3.exoplayer.dash)
     implementation(libs.newpipe.extractor)
     testImplementation(libs.junit)
     // org.json asli untuk unit test JVM (stub Android melempar).
