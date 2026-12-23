@@ -167,4 +167,86 @@ class PlaybackPolicyTest {
             null, PlaybackPolicy.autoDowngradeCap(0, 60_000)
         )
     }
+
+    @Test
+    fun akumulasiBufferingPendekBerulangDalamJendela60Detik() {
+        val now = 100_000L
+        // Tiga episode pendek 4+3 dtk selesai + 3 dtk berjalan
+        // = 10 dtk: harus memicu walau tidak ada episode 10 dtk.
+        val segments = listOf(
+            60_000L to 64_000L,
+            80_000L to 83_000L
+        )
+        assertEquals(
+            10_000L,
+            PlaybackPolicy.accumulatedBufferingMs(
+                segments, 97_000L, now
+            )
+        )
+        // Segmen di luar jendela 60 dtk tidak dihitung.
+        assertEquals(
+            3_000L,
+            PlaybackPolicy.accumulatedBufferingMs(
+                listOf(0L to 30_000L), 97_000L, now
+            )
+        )
+        // Tanpa episode berjalan hanya segmen selesai.
+        assertEquals(
+            7_000L,
+            PlaybackPolicy.accumulatedBufferingMs(
+                segments, 0L, now
+            )
+        )
+    }
+
+    @Test
+    fun capSesiJaringanMeluruhNaikPerTigaMenit() {
+        // Segar: cap penuh berlaku video berikutnya.
+        assertEquals(
+            360, PlaybackPolicy.decayedSessionCap(360, 0)
+        )
+        assertEquals(
+            360,
+            PlaybackPolicy.decayedSessionCap(360, 179_999)
+        )
+        // 3 menit: naik satu tingkat; 6 menit: dua tingkat.
+        assertEquals(
+            480,
+            PlaybackPolicy.decayedSessionCap(360, 180_000)
+        )
+        assertEquals(
+            720,
+            PlaybackPolicy.decayedSessionCap(360, 360_000)
+        )
+        assertEquals(
+            0,
+            PlaybackPolicy.decayedSessionCap(360, 540_000)
+        )
+        // Catatan merge roxmax: 480 naik ke 720 dulu sesudah
+        // 3 menit, bukan lompat tanpa batas; 6 menit baru habis.
+        assertEquals(
+            480, PlaybackPolicy.decayedSessionCap(480, 0)
+        )
+        assertEquals(
+            720,
+            PlaybackPolicy.decayedSessionCap(480, 180_000)
+        )
+        assertEquals(
+            0,
+            PlaybackPolicy.decayedSessionCap(480, 360_000)
+        )
+        assertEquals(
+            0, PlaybackPolicy.decayedSessionCap(0, 0)
+        )
+        // Cap sesi membatasi cap awal Auto, tidak menaikkan.
+        assertEquals(
+            360, PlaybackPolicy.effectiveAutoCap(720, 360)
+        )
+        assertEquals(
+            480, PlaybackPolicy.effectiveAutoCap(480, 720)
+        )
+        assertEquals(
+            720, PlaybackPolicy.effectiveAutoCap(720, 0)
+        )
+    }
 }

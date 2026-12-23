@@ -645,3 +645,34 @@
   STubeResolver auto turun/diterapkan. CI branch pertama
   51321655719 merah dari edit generik MainActivity sendiri
   (>>>> berlebih), diperbaiki.
+- v0.9.6 Auto RILIS 2026-12-23 (review roxmax lolos branch
+  CI 51324892810 hijau, commit branch 879b287; paket
+  ~/workspace/stube/review/stube-v096-auto.txt).
+  Vonis susulan roxmax atas Auto v0.9.5: R1 cacat nyata reset
+  cap hanya jalur UI, cap lama menolak penurunan sah video
+  antrean/autoplay; R3 cap dikunci sebelum format rendah
+  terbukti; sesudah re-resolve tidak periksa pause/buffering
+  dan posisi tangkap lama bisa memundurkan. R2 akumulasi
+  buffering, R5 log alasan tinggi 0, R4 tukar-tambah sadar.
+  Perbaikan: cap SESI jaringan (keputusan desain, bukan reset
+  total tiap video): cap terbukti diterapkan tersimpan prefs,
+  membatasi kualitas awal Auto jalur UI + transisi antrean,
+  meluruh naik satu tingkat per 3 menit (480->720->tanpa
+  batas, catatan merge roxmax + test decayed480); manual
+  tidak disentuh. onNewVideoForAuto di commit transisi
+  antrean service + item UI baru membuang akumulasi/timer/job
+  lama. R3 cap dikunci hanya sesudah setMediaItem format
+  rendah; resolve gagal/format rendah tidak ada = cap lama
+  utuh + log. Sesudah resolve periksa ulang playWhenReady +
+  STATE_BUFFERING + Auto, posisi segar saat menerapkan,
+  playWhenReady tidak dipaksa. R2 akumulasi total buffering
+  10 dtk dalam jendela geser 60 dtk (segmen selesai + berjalan;
+  pause menutup segmen, waktu pause tidak dihitung), timer
+  episode sama tidak di-restart, sisa jadwal dihitung dari
+  akumulasi. R5 tinggi kualitas 0 label bukan Audio ter-log
+  alasan tidak turun. R4 dicatat sadar: ganti format membuang
+  buffer lama + buffering ulang sesaat ditukar bitrate rendah
+  sanggup jaringan, mitigasi ambang akumulasi 10 dtk + satu
+  tingkat per akumulasi; belum terbukti HP. Asumsi tidak
+  diminta: peluruhan 3 menit/tingkat, jendela 60 dtk.
+  Phone-proof BELUM.

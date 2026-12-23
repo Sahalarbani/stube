@@ -76,6 +76,10 @@ object PlayerController {
     // 1080p di jaringan packet-loss HP user).
     private var qualityAutoPref = true
     private var qualityHeightPref = 720
+    // Cap sesi jaringan Auto (ditulis service saat penurunan
+    // terbukti diterapkan, meluruh per PlaybackPolicy).
+    private var autoSessionCapHeight = 0
+    private var autoSessionCapAtMs = 0L
 
     private fun loadQualityPref(context: Context) {
         val prefs = context.getSharedPreferences(
@@ -83,6 +87,10 @@ object PlayerController {
         )
         qualityAutoPref = prefs.getBoolean("quality_auto", true)
         qualityHeightPref = prefs.getInt("quality_height", 720)
+        autoSessionCapHeight =
+            prefs.getInt("auto_session_cap", 0)
+        autoSessionCapAtMs =
+            prefs.getLong("auto_session_cap_at", 0L)
     }
 
     private fun saveQualityPref(context: Context) {
@@ -98,11 +106,22 @@ object PlayerController {
         if (!qualityAutoPref) {
             qualityHeightPref
         } else {
-            when {
+            val fromResolve = when {
                 extractionMs in 1..1_500 -> 720
                 extractionMs > 4_000 -> 360
                 else -> 480
             }
+            // Cap sesi jaringan yang masih segar membatasi cap
+            // awal video UI berikutnya juga (bukan hanya antrean
+            // service), meluruh naik per 3 menit.
+            PlaybackPolicy.effectiveAutoCap(
+                fromResolve,
+                PlaybackPolicy.decayedSessionCap(
+                    autoSessionCapHeight,
+                    System.currentTimeMillis() -
+                        autoSessionCapAtMs
+                )
+            )
         }
 
     /**
