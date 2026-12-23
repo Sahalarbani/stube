@@ -127,11 +127,28 @@ class MainActivity : ComponentActivity() {
         super.onCreate(savedInstanceState)
         // Database lokal perilaku (sumber kebenaran Beranda personal).
         LocalDb.init(this)
-        if (android.os.Build.VERSION.SDK_INT >= 33) {
+        // Izin notifikasi (Android 13+): panel media/notifikasi
+        // pemutaran butuh ini. Ditolak bukan berarti pemutaran
+        // mati; state jujur ditampilkan di player.
+        val notifGranted = checkSelfPermission(
+            android.Manifest.permission.POST_NOTIFICATIONS
+        ) == android.content.pm.PackageManager.PERMISSION_GRANTED
+        PlayerController.setNotificationPermissionDenied(
+            PlaybackPolicy.needsNotificationPermission(
+                android.os.Build.VERSION.SDK_INT, notifGranted
+            )
+        )
+        if (PlaybackPolicy.needsNotificationPermission(
+                android.os.Build.VERSION.SDK_INT, notifGranted
+            )
+        ) {
             requestPermissions(
                 arrayOf(android.Manifest.permission.POST_NOTIFICATIONS), 1
             )
         }
+        // UI terhubung ke PlaybackService sebagai MediaController;
+        // player + sesi dimiliki service (foreground saat memutar).
+        PlayerController.connect(this)
         setContent {
             MaterialTheme(
                 colorScheme = darkColorScheme(
@@ -157,6 +174,32 @@ class MainActivity : ComponentActivity() {
                 }
             }
         }
+    }
+
+    override fun onRequestPermissionsResult(
+        requestCode: Int,
+        permissions: Array<out String>,
+        grantResults: IntArray
+    ) {
+        super.onRequestPermissionsResult(
+            requestCode, permissions, grantResults
+        )
+        if (requestCode == 1) {
+            val granted = grantResults.firstOrNull() ==
+                android.content.pm.PackageManager.PERMISSION_GRANTED
+            Log.i(
+                "STubePlayback",
+                "izin notifikasi granted=$granted"
+            )
+            PlayerController.setNotificationPermissionDenied(!granted)
+        }
+    }
+
+    override fun onDestroy() {
+        // Lepas MediaController saja; PlaybackService yang sedang
+        // memutar tetap foreground dan jalan di latar belakang.
+        PlayerController.disconnect()
+        super.onDestroy()
     }
 }
 
@@ -986,6 +1029,19 @@ fun STubeApp() {
         }
         activity?.lifecycle?.addObserver(observer)
         onDispose { activity?.lifecycle?.removeObserver(observer) }
+    }
+
+    // Tombol next/prev notifikasi + panel media masuk lewat
+    // custom command PlaybackService ke handler antrean ini
+    // (ranker/adapter tetap di sini, tidak di-rerank service).
+    val latestPlayNext by rememberUpdatedState({ playNext() })
+    val latestPlayPrevious by rememberUpdatedState({ playPrevious() })
+    DisposableEffect(Unit) {
+        PlayerController.setQueueHandlers(
+            onNext = { latestPlayNext() },
+            onPrevious = { latestPlayPrevious() }
+        )
+        onDispose { PlayerController.setQueueHandlers(null, null) }
     }
 
     LaunchedEffect(tab) {
@@ -2458,8 +2514,10 @@ fun Thumbnail(url: String?, modifier: Modifier = Modifier) {
 
 @Composable
 fun PlayerSurface(modifier: Modifier = Modifier) {
-    val context = LocalContext.current
-    val player = remember { PlayerController.ensurePlayer(context) }
+    // PlayerView menempel ke MediaController; ExoPlayer asli
+    // dimiliki PlaybackService. Controller belum terhubung =
+    // permukaan hitam sesaat, bukan player kedua buatan UI.
+    val player by PlayerController.playerFlow.collectAsState()
     AndroidView(
         factory = { ctx ->
             PlayerView(ctx).apply {
@@ -2469,7 +2527,9 @@ fun PlayerSurface(modifier: Modifier = Modifier) {
                 this.player = player
             }
         },
-        update = { view -> view.player = player },
+        update = { view ->
+            if (view.player !== player) view.player = player
+        },
         modifier = modifier
     )
 }
@@ -3079,6 +3139,17 @@ fun ExpandedPlayer(
                                     }
                                 ) { onToggleAutoplay() }
                             }
+                        }
+                        if (state.notificationPermissionDenied) {
+                            Spacer(Modifier.height(Tokens.SpaceSm))
+                            Text(
+                                "Izin notifikasi mati: panel media " +
+                                    "di status bar mungkin tidak " +
+                                    "tampil. Nyalakan di Pengaturan " +
+                                    "aplikasi STube > Notifikasi.",
+                                color = Tokens.TextSecondary,
+                                fontSize = Tokens.TextCaption
+                            )
                         }
                     }
                 }

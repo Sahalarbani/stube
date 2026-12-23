@@ -33,6 +33,27 @@ jobs:
           fi
           echo "Guard sentuhan OK."
 
+      - name: Guard media service v0.9.2
+        run: |
+          # Bukti HP 17:09: player milik singleton UI + service
+          # tanpa controller = dumpsys media_session 0 sessions,
+          # panel tidak bisa kontrol, macet di latar. Player
+          # hanya boleh dibuat PlaybackService; UI lewat
+          # MediaController. Pola lama muncul lagi = CI merah.
+          if grep -rn "ensurePlayer\|currentPlayer" app/src/main/java/; then
+            echo "ERROR: player singleton UI terlarang (v0.9.2)." >&2
+            exit 1
+          fi
+          if grep -rln "ExoPlayer.Builder" app/src/main/java/ | grep -v "Playback.kt"; then
+            echo "ERROR: ExoPlayer dibuat di luar PlaybackService." >&2
+            exit 1
+          fi
+          grep -q "MediaController.Builder" app/src/main/java/com/arbdevai/stube/Playback.kt || {
+            echo "ERROR: MediaController UI hilang." >&2
+            exit 1
+          }
+          echo "Guard media service OK."
+
       - name: Set up JDK 17
         uses: actions/setup-java@v4
         with:

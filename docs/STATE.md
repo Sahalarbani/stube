@@ -332,3 +332,43 @@
   player + adapter tipis agar Bagian 2 tidak kerja dua kali.
   Perbaikan wake-mode/buffer/retry v0.9.1 BUKAN bukti macet
   beres; akar sesi media belum dikerjakan.
+- v0.9.2 Bagian 2 (2026-12-23): media service benar. Akar
+  0 sessions: player dimiliki singleton UI, service hanya
+  startService tanpa MediaController terhubung, jadi service
+  tidak pernah foreground/sesi tidak aktif dan bisa dibunuh
+  sistem (onDestroy melepas player = macet latar). Sekarang
+  PlaybackService (MediaSessionService) memiliki ExoPlayer +
+  MediaSession (addSession, notifikasi DefaultMediaNotification
+  Provider channel stube_playback, ikon headphones, session
+  activity MainActivity); UI hanya MediaController
+  (connect onCreate, disconnect onDestroy/stop, pending play/
+  aksi bila belum terhubung, resync miniplayer dari metadata
+  sesi saat kembali, stop notifikasi = UI ikut reset).
+  MediaItem lewat controller: uri video + extras audio_url/
+  page_url/thumbnail/live; STubeMediaSourceFactory di service
+  menggabung MergingMediaSource seperti sebelumnya, tanpa
+  audio terpisah = DefaultMediaSourceFactory. Tombol panel/
+  notifikasi prev/next/stop = custom command (media button
+  preferences ICON_PREVIOUS/NEXT/STOP, diizinkan onConnect);
+  next/prev diteruskan ke handler antrean MainActivity
+  (ranker/adapter tidak diubah), prev tanpa riwayat = seek 0,
+  stop = stop+clear+stopForeground remove+stopSelf, sesi
+  dilepas onDestroy. Retry error pindah service, batas sama
+  maks 3 jeda 2/4/6 dtk (PlaybackPolicy murni + unit test),
+  retry manual UI = custom command reset jatah, error final
+  tampil jujur + log STubePlayback (state/controller/error/
+  next/prev/stop/task-removed). Wake mode network + audio
+  focus ExoPlayer (duck/pause/resume) + buffer 60-120 dtk +
+  timeout HTTP dipertahankan. POST_NOTIFICATIONS: dicek dulu,
+  diminta hanya bila belum granted (API 33+), hasil dicatat,
+  ditolak = petunjuk jujur di player expanded, pemutaran
+  tetap jalan. Manifest + action android.media.session.
+  MediaSessionService. CI guard: ensurePlayer/currentPlayer
+  terlarang, ExoPlayer.Builder hanya Playback.kt,
+  MediaController.Builder wajib ada. DB/ranker/Firebase
+  ditunda/login WebView/updater STube- tidak disentuh.
+  BELUM bukti HP: butuh dumpsys media_session ada sesi STube
+  aktif saat memutar, panel status bar pause/play/next jalan,
+  headset/media button, background + screen-off tidak macet,
+  stop notifikasi membersihkan sesi. Bagian 3 resolver
+  anti-403 sesudah ini.
