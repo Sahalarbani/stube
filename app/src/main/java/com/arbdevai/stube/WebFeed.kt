@@ -65,7 +65,6 @@ import androidx.compose.ui.window.Dialog
  * (cookie di-flush). Login opsional; tanpa login feed umum tetap jalan.
  */
 const val WEB_TAB_SARAN = "https://m.youtube.com/"
-const val WEB_TAB_RIWAYAT = "https://m.youtube.com/feed/history"
 const val WEB_TAB_PROFIL = "https://m.youtube.com/feed/you"
 private const val WEB_FEED_HOME = WEB_TAB_SARAN
 private const val WEB_FEED_TAG = "STubeWeb"
@@ -342,7 +341,7 @@ fun WebFeedScreen(
         }
 
         // Login Google me-redirect kembali ke beranda web, bukan ke
-        // halaman tab yang dipilih. Bila tab aktif Profil/Riwayat tapi
+        // halaman tab yang dipilih. Bila tab aktif Profil tapi
         // halaman mendarat di "/", muat ulang tujuan tab SEKALI per
         // pemilihan tab (guard anti-loop bila rute tujuan memang
         // selalu redirect ke beranda). Chrome web yang bisa membawa
@@ -352,7 +351,7 @@ fun WebFeedScreen(
             if (isPopup) return
             val desired = currentTargetUrl
             val desiredPath = Uri.parse(desired).path?.trimEnd('/').orEmpty()
-            if (desiredPath != "/feed/you" && desiredPath != "/feed/history") return
+            if (desiredPath != "/feed/you") return
             val landedPath = url?.let { Uri.parse(it).path }
                 ?.trimEnd('/').orEmpty()
             if (landedPath.isNotEmpty()) return
@@ -480,7 +479,7 @@ fun WebFeedScreen(
         }
     }
 
-    // Satu WebView bersama untuk tab Saran/Riwayat/Profil: sesi login
+    // Satu WebView bersama untuk tab Saran/Profil: sesi login
     // sama persis (cookie yang sama) dan RAM hanya satu WebView.
     // Pindah tab web memuat halaman tab tujuan; posisi scroll tab
     // sebelumnya tidak dipertahankan.

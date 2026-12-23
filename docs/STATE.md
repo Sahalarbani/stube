@@ -176,3 +176,18 @@
   (tanpa prefix modul = task tidak ditemukan di root project).
 - CI 51273839889 merah: :app:testReleaseUnitTest juga tidak ada di
   AGP 9.1.1 proyek ini; dicoba :app:testDebugUnitTest + dump task.
+- v0.7.1 (2026-12-23): permintaan user dari screenshot v0.7.0
+  ("udah bisa tapi menu riwayat taroh di halaman riwayat aja
+  soalnya masih pake history youtube"). Seksi Lanjutkan
+  menonton/Riwayat lokal dipindah dari atas feed Beranda/Untukmu
+  ke tab Riwayat sebagai halaman NATIVE (kartu vertikal, bar
+  progres, tap resume, hapus satu/semua, keadaan kosong jujur);
+  tab Riwayat BUKAN lagi WebView m.youtube.com/feed/history.
+  Beranda bersih langsung feed personal. Saran + Profil tetap
+  WebView login YouTube. Tap ulang tab Riwayat = refresh riwayat.
+- WISHLIST / DITUNDA (keputusan user 2026-12-23): Firebase sync
+  antar HP DITUNDA, "biar perubahan code gak komplek aja jadiin
+  whitlist aja". Jangan dikerjakan, jangan buat project, jangan
+  tambah dependensi Firebase sampai user bilang gas. Persiapan di
+  repo (docs/FIREBASE-SYNC.md, firebase/database.rules.json,
+  SyncMerge.kt) dibiarkan apa adanya sebagai wishlist.

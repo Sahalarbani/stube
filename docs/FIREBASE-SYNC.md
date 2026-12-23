@@ -1,4 +1,10 @@
-# STube Firebase Sync (Bagian 2 — belum live)
+# STube Firebase Sync — WISHLIST, DITUNDA (belum live)
+
+> Status 2026-12-23: DITUNDA atas keputusan user ("yang firebase
+> tunda dulu biar perubahan code gak komplek aja jadiin whitlist
+> aja"). Jangan dikerjakan, jangan buat project Firebase, jangan
+> tambah dependensi sampai user bilang gas. Dokumen + rules +
+> SyncMerge.kt di repo adalah persiapan wishlist saja.
 
 Keputusan user 2026-12-23: **lokal + Firebase**. Database lokal
 (SQLite, `LocalDb.kt`) adalah sumber kebenaran: load cepat, offline

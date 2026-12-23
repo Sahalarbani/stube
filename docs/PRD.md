@@ -12,8 +12,13 @@ kualitas nyata di atas 360p, miniplayer, background, MediaSession.
 Bukan scope: login akun Google (extractor umumnya tanpa login).
 
 Pembaruan 2026-12-23: login YouTube opsional via WebView hanya
-untuk Saran/Riwayat/Profil akun (terbukti login), tanpa login
-tetap jalan penuh. Beranda personal dari database lokal perilaku
-(sumber kebenaran, offline) + Firebase sebagai sync async antar
-HP (Bagian 2, menunggu project Firebase STube; lihat
-docs/FIREBASE-SYNC.md).
+untuk Saran/Profil akun (terbukti login), tanpa login tetap jalan
+penuh. Beranda personal dari database lokal perilaku (sumber
+kebenaran, offline); tab Riwayat = riwayat lokal native STube
+(v0.7.1), bukan history akun YouTube.
+
+## Wishlist (ditunda, jangan dikerjakan tanpa perintah user)
+- Firebase sync async antar HP (history + selera + posisi).
+  Ditunda user 2026-12-23 agar perubahan code tidak kompleks.
+  Persiapan: docs/FIREBASE-SYNC.md, firebase/database.rules.json,
+  SyncMerge.kt. Belum ada project Firebase STube.

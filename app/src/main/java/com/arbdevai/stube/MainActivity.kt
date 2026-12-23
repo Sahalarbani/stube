@@ -207,7 +207,9 @@ private data class Category(
 private enum class AppTab(val label: String, val iconRes: Int, val webUrl: String?) {
     BERANDA("Beranda", R.drawable.ic_nav_home, null),
     SARAN("Saran", R.drawable.ic_nav_spark, WEB_TAB_SARAN),
-    RIWAYAT("Riwayat", R.drawable.ic_nav_history, WEB_TAB_RIWAYAT),
+    // Riwayat = halaman native riwayat lokal STube (v0.7.1,
+    // permintaan user), bukan lagi history akun YouTube web.
+    RIWAYAT("Riwayat", R.drawable.ic_nav_history, null),
     PROFIL("Profil", R.drawable.ic_nav_person, WEB_TAB_PROFIL)
 }
 
@@ -474,6 +476,10 @@ fun STubeApp() {
         }
         activity?.lifecycle?.addObserver(observer)
         onDispose { activity?.lifecycle?.removeObserver(observer) }
+    }
+
+    LaunchedEffect(tab) {
+        if (tab == AppTab.RIWAYAT) refreshHistory()
     }
 
     LaunchedEffect(Unit) {
@@ -788,10 +794,10 @@ fun STubeApp() {
                 if (webOpened) {
                     WebFeedScreen(
                         targetUrl = (tab.webUrl ?: lastWebTab.webUrl) ?: WEB_TAB_SARAN,
-                        visible = tab != AppTab.BERANDA,
+                        visible = tab.webUrl != null,
                         reloadSignal = webReloadSignal,
                         paused = playerState.mode == PlayerMode.EXPANDED,
-                        backEnabled = tab != AppTab.BERANDA &&
+                        backEnabled = tab.webUrl != null &&
                             playerState.mode != PlayerMode.EXPANDED,
                         onWatchVideo = { openVideoId(it) },
                         onExit = { tab = AppTab.BERANDA },
@@ -840,47 +846,43 @@ fun STubeApp() {
                         ),
                         verticalArrangement = Arrangement.spacedBy(Tokens.SpaceMd)
                     ) {
-                        if (category.personal &&
-                            historyRecords.isNotEmpty()
-                        ) {
-                            item(key = "riwayat-lokal") {
-                                HistorySection(
-                                    records = historyRecords,
-                                    onOpen = { record ->
-                                        val items = historyRecords
-                                            .map { rec -> rec.toVideoItem() }
-                                        val index = items
-                                            .indexOfFirst { item ->
-                                                item.url == record.url
-                                            }
-                                        open(
-                                            record.toVideoItem(),
-                                            items, index
-                                        )
-                                    },
-                                    onDelete = { record ->
-                                        scope.launch(Dispatchers.IO) {
-                                            LocalDb.deleteHistoryItem(
-                                                record.videoId
-                                            )
-                                            refreshHistory()
-                                        }
-                                    },
-                                    onClearAll = {
-                                        scope.launch(Dispatchers.IO) {
-                                            LocalDb.clearHistory()
-                                            refreshHistory()
-                                        }
-                                    }
-                                )
-                            }
-                        }
                         items(videos, key = { it.url }) { video ->
                             VideoCard(video) { openFromList(video) }
                         }
                         item { Spacer(Modifier.height(Tokens.BottomClearance)) }
                     }
                 }
+                }
+                }
+                if (tab == AppTab.RIWAYAT) {
+                Box(
+                    modifier = Modifier
+                        .fillMaxSize()
+                        .background(Tokens.BackgroundBrush)
+                ) {
+                    HistoryPage(
+                        records = historyRecords,
+                        onOpen = { record ->
+                            val items = historyRecords
+                                .map { rec -> rec.toVideoItem() }
+                            val index = items.indexOfFirst { item ->
+                                item.url == record.url
+                            }
+                            open(record.toVideoItem(), items, index)
+                        },
+                        onDelete = { record ->
+                            scope.launch(Dispatchers.IO) {
+                                LocalDb.deleteHistoryItem(record.videoId)
+                                refreshHistory()
+                            }
+                        },
+                        onClearAll = {
+                            scope.launch(Dispatchers.IO) {
+                                LocalDb.clearHistory()
+                                refreshHistory()
+                            }
+                        }
+                    )
                 }
                 }
                 if (opening) {
@@ -981,16 +983,16 @@ fun STubeApp() {
             selected = tab,
             onSelect = { picked ->
                 if (picked == tab) {
-                    if (picked == AppTab.BERANDA) {
-                        scope.launch {
+                    when (picked) {
+                        AppTab.BERANDA -> scope.launch {
                             homeListState.animateScrollToItem(0)
                         }
-                    } else {
-                        webReloadSignal++
+                        AppTab.RIWAYAT -> refreshHistory()
+                        else -> webReloadSignal++
                     }
                 } else {
                     tab = picked
-                    if (picked != AppTab.BERANDA) {
+                    if (picked.webUrl != null) {
                             webOpened = true
                             lastWebTab = picked
                         }
@@ -1258,119 +1260,147 @@ private fun WatchRecord.toVideoItem(): VideoItem = VideoItem(
 )
 
 /**
- * Riwayat lokal + lanjutkan menonton (database lokal, bukan akun).
- * Kartu mendatar dengan bar progres posisi terakhir; tap = putar
- * lagi dan lanjut dari posisi itu, x = hapus satu, Hapus = semua
- * riwayat + sinyal selera lokal.
+ * Halaman tab Riwayat: riwayat lokal STube + lanjutkan menonton
+ * (database lokal, bukan history akun YouTube; v0.7.1 permintaan
+ * user, dipindah dari atas feed Beranda). Kartu vertikal dengan bar
+ * progres posisi terakhir; tap = putar lagi lanjut dari posisi itu,
+ * x = hapus satu, Hapus riwayat = semua + sinyal selera lokal.
  */
 @Composable
-fun HistorySection(
+fun HistoryPage(
     records: List<WatchRecord>,
     onOpen: (WatchRecord) -> Unit,
     onDelete: (WatchRecord) -> Unit,
     onClearAll: () -> Unit
 ) {
-    Column {
-        Row(
-            modifier = Modifier.fillMaxWidth(),
-            verticalAlignment = Alignment.CenterVertically
+    if (records.isEmpty()) {
+        Column(
+            modifier = Modifier
+                .fillMaxSize()
+                .padding(Tokens.SpaceLg),
+            verticalArrangement = Arrangement.Center,
+            horizontalAlignment = Alignment.CenterHorizontally
         ) {
             Text(
-                if (records.any { it.resumable }) {
-                    "Lanjutkan menonton"
-                } else {
-                    "Riwayat lokal"
-                },
+                "Belum ada tontonan",
                 color = Tokens.TextPrimary,
                 fontSize = Tokens.TextTitle,
-                fontWeight = FontWeight.Bold,
-                modifier = Modifier.weight(1f)
+                fontWeight = FontWeight.Bold
             )
-            TextButton(onClick = onClearAll) {
+            Spacer(Modifier.height(Tokens.SpaceSm))
+            Text(
+                "Video yang kamu putar di STube akan muncul di sini " +
+                    "dan bisa dilanjutkan dari posisi terakhir.",
+                color = Tokens.TextSecondary,
+                fontSize = Tokens.TextBody
+            )
+        }
+        return
+    }
+    LazyColumn(
+        modifier = Modifier.fillMaxSize(),
+        contentPadding = PaddingValues(
+            horizontal = Tokens.ScreenMargin,
+            vertical = Tokens.SpaceXs
+        ),
+        verticalArrangement = Arrangement.spacedBy(Tokens.SpaceMd)
+    ) {
+        item(key = "riwayat-judul") {
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                verticalAlignment = Alignment.CenterVertically
+            ) {
                 Text(
-                    "Hapus riwayat",
-                    color = Tokens.Accent,
-                    fontSize = Tokens.TextMeta
+                    if (records.any { it.resumable }) {
+                        "Lanjutkan menonton"
+                    } else {
+                        "Riwayat lokal"
+                    },
+                    color = Tokens.TextPrimary,
+                    fontSize = Tokens.TextTitle,
+                    fontWeight = FontWeight.Bold,
+                    modifier = Modifier.weight(1f)
                 )
+                TextButton(onClick = onClearAll) {
+                    Text(
+                        "Hapus riwayat",
+                        color = Tokens.Accent,
+                        fontSize = Tokens.TextMeta
+                    )
+                }
             }
         }
-        LazyRow(
-            horizontalArrangement = Arrangement.spacedBy(Tokens.SpaceMd)
-        ) {
-            items(records, key = { it.videoId }) { record ->
-                GlassCard(
+        items(records, key = { it.videoId }) { record ->
+            GlassCard(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .clickable { onOpen(record) }
+            ) {
+                Box(
                     modifier = Modifier
-                        .width(Tokens.HistoryCardWidth)
-                        .clickable { onOpen(record) }
+                        .fillMaxWidth()
+                        .aspectRatio(16f / 9f)
+                        .clip(RoundedCornerShape(Tokens.RadiusThumb))
+                        .background(Tokens.ThumbPlaceholder)
                 ) {
-                    Box(
-                        modifier = Modifier
-                            .fillMaxWidth()
-                            .aspectRatio(16f / 9f)
-                            .clip(RoundedCornerShape(Tokens.RadiusThumb))
-                            .background(Tokens.ThumbPlaceholder)
-                    ) {
-                        Thumbnail(record.thumbnail, Modifier.fillMaxSize())
-                        if (record.durationSec > 0) {
-                            DurationBadge(
-                                formatDuration(record.durationSec),
-                                Modifier
-                                    .align(Alignment.BottomEnd)
-                                    .padding(Tokens.SpaceSm)
-                            )
-                        }
-                        if (record.progressFraction > 0f) {
-                            Box(
-                                modifier = Modifier
-                                    .align(Alignment.BottomStart)
-                                    .fillMaxWidth(
-                                        record.progressFraction
-                                    )
-                                    .height(Tokens.ProgressHeight)
-                                    .background(Tokens.Accent)
-                            )
-                        }
+                    Thumbnail(record.thumbnail, Modifier.fillMaxSize())
+                    if (record.durationSec > 0) {
+                        DurationBadge(
+                            formatDuration(record.durationSec),
+                            Modifier
+                                .align(Alignment.BottomEnd)
+                                .padding(Tokens.SpaceSm)
+                        )
                     }
-                    Row(
-                        modifier = Modifier.padding(
-                            top = Tokens.SpaceSm,
-                            start = Tokens.SpaceXs,
-                            end = Tokens.SpaceXs,
-                            bottom = Tokens.SpaceXs
-                        ),
-                        verticalAlignment = Alignment.Top
-                    ) {
-                        Column(modifier = Modifier.weight(1f)) {
-                            Text(
-                                record.title,
-                                color = Tokens.TextPrimary,
-                                fontSize = Tokens.TextMeta,
-                                fontWeight = FontWeight.Medium,
-                                maxLines = 2,
-                                overflow = TextOverflow.Ellipsis
-                            )
-                            Text(
-                                record.uploader,
-                                color = Tokens.TextSecondary,
-                                fontSize = Tokens.TextCaption,
-                                maxLines = 1,
-                                overflow = TextOverflow.Ellipsis
-                            )
-                        }
-                        IconButton(onClick = { onDelete(record) }) {
-                            Icon(
-                                Icons.Filled.Close,
-                                contentDescription =
-                                    "Hapus dari riwayat",
-                                tint = Tokens.TextSecondary,
-                                modifier = Modifier
-                                    .size(Tokens.IconSizeSmall)
-                            )
-                        }
+                    if (record.progressFraction > 0f) {
+                        Box(
+                            modifier = Modifier
+                                .align(Alignment.BottomStart)
+                                .fillMaxWidth(record.progressFraction)
+                                .height(Tokens.ProgressHeight)
+                                .background(Tokens.Accent)
+                        )
+                    }
+                }
+                Row(
+                    modifier = Modifier.padding(
+                        top = Tokens.SpaceMd,
+                        start = Tokens.SpaceXs,
+                        end = Tokens.SpaceXs,
+                        bottom = Tokens.SpaceXs
+                    ),
+                    verticalAlignment = Alignment.Top
+                ) {
+                    Column(modifier = Modifier.weight(1f)) {
+                        Text(
+                            record.title,
+                            color = Tokens.TextPrimary,
+                            fontSize = Tokens.TextBody,
+                            fontWeight = FontWeight.Medium,
+                            maxLines = 2,
+                            overflow = TextOverflow.Ellipsis
+                        )
+                        Spacer(Modifier.height(Tokens.SpaceXs))
+                        Text(
+                            record.uploader,
+                            color = Tokens.TextSecondary,
+                            fontSize = Tokens.TextMeta,
+                            maxLines = 1,
+                            overflow = TextOverflow.Ellipsis
+                        )
+                    }
+                    IconButton(onClick = { onDelete(record) }) {
+                        Icon(
+                            Icons.Filled.Close,
+                            contentDescription = "Hapus dari riwayat",
+                            tint = Tokens.TextSecondary,
+                            modifier = Modifier.size(Tokens.IconSizeSmall)
+                        )
                     }
                 }
             }
         }
+        item { Spacer(Modifier.height(Tokens.BottomClearance)) }
     }
 }
 
