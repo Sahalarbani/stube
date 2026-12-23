@@ -5,6 +5,7 @@ import android.content.Context
 import android.database.sqlite.SQLiteDatabase
 import android.database.sqlite.SQLiteOpenHelper
 import android.util.Log
+import java.util.Calendar
 
 /**
  * Database lokal STube (keputusan user 2026-12-23: lokal + Firebase,
@@ -370,7 +371,31 @@ object LocalDb {
     }
 
     /**
-     * Video mulai diputar: catat metadata + play_count naik.
+     * Posisi resume tersimpan, BACA SAJA tanpa mencatat putaran.
+     * Pencatatan putaran (recordPlayStart) hanya sesudah player
+     * STATE_READY: stream 403/gagal tidak boleh tercatat sebagai
+     * tontonan dan mencemari profil personal.
+     */
+    fun resumePositionMs(url: String, isLive: Boolean): Long {
+        if (isLive) return 0
+        val videoId = videoIdOf(url) ?: return 0
+        val database = db() ?: return 0
+        return try {
+            val old = readRecord(database, videoId)
+            if (old != null && old.resumable) {
+                old.lastPositionMs
+            } else {
+                0L
+            }
+        } catch (e: Exception) {
+            Log.w(TAG, "resumePositionMs gagal: ${e.message}")
+            0
+        }
+    }
+
+    /**
+     * Video TERBUKTI mulai diputar (STATE_READY): catat metadata
+     * + play_count naik.
      * Posisi terakhir lama dipertahankan (untuk resume), kecuali
      * video sebelumnya sudah selesai -> mulai dari awal lagi.
      * Mengembalikan posisi resume (ms) yang layak dipakai, 0 bila
@@ -436,8 +461,8 @@ object LocalDb {
                             0
                         },
                     lastSkipSec = old?.lastSkipSec ?: -1,
-                    lastHour = java.util.Calendar.getInstance()
-                        .get(java.util.Calendar.HOUR_OF_DAY),
+                    lastHour = Calendar.getInstance()
+                        .get(Calendar.HOUR_OF_DAY),
                     lastSessionId = sessionId
                 )
             )
@@ -554,9 +579,9 @@ object LocalDb {
                 put("started_at", startedAt)
                 put(
                     "hour",
-                    java.util.Calendar.getInstance().apply {
+                    Calendar.getInstance().apply {
                         timeInMillis = startedAt
-                    }.get(java.util.Calendar.HOUR_OF_DAY)
+                    }.get(Calendar.HOUR_OF_DAY)
                 )
                 put("watched_sec", watchedSec.coerceAtLeast(0))
                 put("completed", if (completed) 1 else 0)

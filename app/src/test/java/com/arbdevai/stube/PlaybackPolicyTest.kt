@@ -1,21 +1,83 @@
 package com.arbdevai.stube
 
+import androidx.media3.common.PlaybackException
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
+import org.junit.Assert.assertNull
 import org.junit.Assert.assertTrue
 import org.junit.Test
 
 class PlaybackPolicyTest {
 
     @Test
-    fun retryHanyaSaatInginMemutarDanJatahBelumHabis() {
-        assertTrue(PlaybackPolicy.shouldRetryError(0, true))
-        assertTrue(PlaybackPolicy.shouldRetryError(2, true))
+    fun retryHanyaErrorTransientSaatInginMemutar() {
+        val network =
+            PlaybackException.ERROR_CODE_IO_NETWORK_CONNECTION_FAILED
+        assertTrue(PlaybackPolicy.shouldRetryError(network, null, 0, true))
+        assertTrue(PlaybackPolicy.shouldRetryError(network, null, 2, true))
         // Jatah maks 3: sesudah itu error final tampil jujur.
-        assertFalse(PlaybackPolicy.shouldRetryError(3, true))
-        assertFalse(PlaybackPolicy.shouldRetryError(4, true))
+        assertFalse(
+            PlaybackPolicy.shouldRetryError(network, null, 3, true)
+        )
         // Pause/stop tidak boleh dibangkitkan retry.
-        assertFalse(PlaybackPolicy.shouldRetryError(0, false))
+        assertFalse(
+            PlaybackPolicy.shouldRetryError(network, null, 0, false)
+        )
+        assertTrue(
+            PlaybackPolicy.shouldRetryError(
+                PlaybackException
+                    .ERROR_CODE_IO_NETWORK_CONNECTION_TIMEOUT,
+                null, 0, true
+            )
+        )
+        assertTrue(
+            PlaybackPolicy.shouldRetryError(
+                PlaybackException.ERROR_CODE_TIMEOUT, null, 0, true
+            )
+        )
+    }
+
+    @Test
+    fun url403KedaluwarsaTidakDiulangTanpaReResolve() {
+        val badHttp =
+            PlaybackException.ERROR_CODE_IO_BAD_HTTP_STATUS
+        // 403/404/410 = stream ditolak/kedaluwarsa: URL yang sama
+        // tidak akan sembuh dengan diulang.
+        assertFalse(
+            PlaybackPolicy.shouldRetryError(badHttp, 403, 0, true)
+        )
+        assertFalse(
+            PlaybackPolicy.shouldRetryError(badHttp, 404, 0, true)
+        )
+        assertFalse(
+            PlaybackPolicy.shouldRetryError(badHttp, 410, 0, true)
+        )
+        assertFalse(
+            PlaybackPolicy.shouldRetryError(badHttp, null, 0, true)
+        )
+        // 408/429/5xx transient sisi server: boleh retry terbatas.
+        assertTrue(
+            PlaybackPolicy.shouldRetryError(badHttp, 408, 0, true)
+        )
+        assertTrue(
+            PlaybackPolicy.shouldRetryError(badHttp, 429, 0, true)
+        )
+        assertTrue(
+            PlaybackPolicy.shouldRetryError(badHttp, 503, 0, true)
+        )
+        // Error non-transient lain tidak diulang.
+        assertFalse(
+            PlaybackPolicy.shouldRetryError(
+                PlaybackException.ERROR_CODE_DECODER_INIT_FAILED,
+                null, 0, true
+            )
+        )
+        assertFalse(
+            PlaybackPolicy.shouldRetryError(
+                PlaybackException.ERROR_CODE_IO_FILE_NOT_FOUND,
+                null, 0, true
+            )
+        )
     }
 
     @Test
@@ -25,6 +87,43 @@ class PlaybackPolicyTest {
         assertEquals(6_000L, PlaybackPolicy.retryDelayMs(3))
         assertEquals(6_000L, PlaybackPolicy.retryDelayMs(99))
         assertEquals(2_000L, PlaybackPolicy.retryDelayMs(0))
+    }
+
+    @Test
+    fun kualitasTerbesarDiBawahBatasTanpaAsumsiUrutan() {
+        fun q(height: Int) =
+            QualityOption(height, "u$height", null, "${height}p")
+        // Urutan acak dari extractor tidak boleh mengubah pilihan.
+        val acak = listOf(q(360), q(1080), q(144), q(720), q(480))
+        assertEquals(720, PlaybackPolicy.pickQuality(acak, 720)?.height)
+        assertEquals(480, PlaybackPolicy.pickQuality(acak, 540)?.height)
+        // Semua di atas batas: terkecil, tetap bisa diputar.
+        assertEquals(
+            1080,
+            PlaybackPolicy.pickQuality(listOf(q(2160), q(1080)), 720)
+                ?.height
+        )
+        // Daftar kosong dijaga: null, bukan crash.
+        assertNull(PlaybackPolicy.pickQuality(emptyList(), 720))
+    }
+
+    @Test
+    fun previousUlangDuluBaruLompat() {
+        // Sudah jalan >3 detik: ulang lagu sekarang.
+        assertTrue(
+            PlaybackPolicy.shouldRestartOnPrevious(30_000, true)
+        )
+        // Baru mulai: lompat lagu sebelumnya.
+        assertFalse(
+            PlaybackPolicy.shouldRestartOnPrevious(1_000, true)
+        )
+        assertFalse(
+            PlaybackPolicy.shouldRestartOnPrevious(3_000, true)
+        )
+        // Tanpa riwayat selalu ulang dari awal.
+        assertTrue(
+            PlaybackPolicy.shouldRestartOnPrevious(0, false)
+        )
     }
 
     @Test
@@ -40,58 +139,6 @@ class PlaybackPolicyTest {
         )
         assertTrue(
             PlaybackPolicy.shouldStopOnTaskRemoved(false, 0)
-        )
-    }
-
-    @Test
-    fun izinNotifikasiHanyaAndroid13KeAtas() {
-        assertFalse(
-            PlaybackPolicy.needsNotificationPermission(32, false)
-        )
-        assertTrue(
-            PlaybackPolicy.needsNotificationPermission(33, false)
-        )
-        assertFalse(
-            PlaybackPolicy.needsNotificationPermission(33, true)
-        )
-        assertFalse(
-            PlaybackPolicy.needsNotificationPermission(36, true)
-        )
-    }
-
-    @Test
-    fun parseCustomCommandPanel() {
-        assertEquals(
-            PlaybackPolicy.SessionAction.NEXT,
-            PlaybackPolicy.parseSessionAction(
-                PlaybackPolicy.ACTION_NEXT
-            )
-        )
-        assertEquals(
-            PlaybackPolicy.SessionAction.PREVIOUS,
-            PlaybackPolicy.parseSessionAction(
-                PlaybackPolicy.ACTION_PREVIOUS
-            )
-        )
-        assertEquals(
-            PlaybackPolicy.SessionAction.STOP,
-            PlaybackPolicy.parseSessionAction(
-                PlaybackPolicy.ACTION_STOP
-            )
-        )
-        assertEquals(
-            PlaybackPolicy.SessionAction.RETRY,
-            PlaybackPolicy.parseSessionAction(
-                PlaybackPolicy.ACTION_RETRY
-            )
-        )
-        assertEquals(
-            PlaybackPolicy.SessionAction.UNKNOWN,
-            PlaybackPolicy.parseSessionAction("aksi.asing")
-        )
-        assertEquals(
-            PlaybackPolicy.SessionAction.UNKNOWN,
-            PlaybackPolicy.parseSessionAction(null)
         )
     }
 }

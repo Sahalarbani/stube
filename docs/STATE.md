@@ -372,8 +372,144 @@
   setSmallIconResourceId; yang benar setChannelName(resId) +
   provider.setSmallIcon(resId) sesudah build. Pola: nama
   method Builder Media3 jangan ditebak dari pola *ResourceId.
+  CI 51307592472 merah: onRequestPermissionsResult signature
+  Array<String> (bukan Array<out String>) +
+  DefaultMediaSourceFactory final di Media3 1.11 tidak bisa
+  di-subclass; sekarang implement MediaSource.Factory
+  langsung, perilaku progressive/merging sama v0.9.1.
+  Koreksi HP user 17:17 masuk v0.9.2: header global sembunyi
+  saat halaman pencarian terbuka (satu search bar), kartu
+  Pengaturan Profil jadi ikon gear kecil + dialog (versi +
+  Cek update), baris riwayat/saran pencarian dipadatkan
+  (tanpa IconButton/TextButton 48dp).
+  ATURAN BARU user 2026-12-23: roxmax review code SEBELUM
+  push GitHub. Dua push CI merah di atas terjadi sebelum
+  aturan ini sampai; sesudahnya berhenti sebelum push
+  sampai koordinator bilang review roxmax selesai.
   BELUM bukti HP: butuh dumpsys media_session ada sesi STube
   aktif saat memutar, panel status bar pause/play/next jalan,
   headset/media button, background + screen-off tidak macet,
   stop notifikasi membersihkan sesi. Bagian 3 resolver
   anti-403 sesudah ini.
+- v0.9.2 VERDICT ROXMAX diterapkan LOKAL 2026-12-23, BELUM PUSH
+  (menunggu vonis akhir roxmax; jangan push sebelum koordinator
+  bilang review selesai). Dua CI merah sebelumnya karena API
+  Media3 ditebak; sekarang signature diverifikasi dari source
+  artefak resmi media3-*-1.11.2 (dl.google.com) + compile manual
+  kotlinc 2.4.0 terhadap classes.jar resmi + android.jar 36:
+  file playback baru hijau, 8 unit test policy+queue lulus.
+  Gradle lokal belum hijau: wrapper minimal tidak membaca
+  GRADLE_OPTS, truststore Java VM kosong, daemon gagal terhubung
+  (persetujuan exec lanjutan belum dijawab) — compile penuh
+  MainActivity/Compose + assemble BELUM terbukti lokal.
+  Perubahan per penghalang: (1) antrean dimiliki service
+  (PlaybackQueue murni: current/upcoming/history/autoplay,
+  peek/commit), next/prev/stop = perintah standar Player lewat
+  ForwardingPlayer (seekToNext/Previous/stop + varian
+  MediaItem untuk notifikasi), resolve stream entri berikutnya
+  di service + prefetch sisa <=30 dtk + recordPlayStart service;
+  custom command next/prev/stop/retry + parse PlaybackPolicy +
+  test-nya DIHAPUS. Satu-satunya custom command tersisa
+  SYNC_QUEUE (tidak ada perintah standar untuk menyerahkan
+  antrean halaman belum ter-resolve), hanya untuk package
+  sendiri. (2) service->UI hanya MediaController + metadata +
+  session extras (error final/retrying/hasNext/hasPrevious);
+  handler singleton setQueueHandlers/requestNext/requestPrevious/
+  onPlaybackRetrying/onPlaybackErrorFinal dihapus, grep
+  PlayerController di PlaybackService = kosong. (3) pendingAction
+  slot lambda dihapus, diganti niat terakhir sebagai state
+  (desiredPlay/desiredQueue/desiredPlayWhenReady/desiredSeek/
+  desiredNext/Previous) diterapkan berurutan saat terhubung.
+  (4) stop eksplisit: batalkan retry/resolve/prefetch, exo.stop
+  + clearMediaItems, antrean kosong, stopForeground REMOVE,
+  removeSession+release, baru stopSelf. (5) retry maks 3 jeda
+  2/4/6 hanya error transient (jaringan/timeout/HTTP
+  408/429/5xx); 403/404/410 tidak diulang tanpa re-resolve,
+  error final jujur; counter reset STATE_READY/ganti item/
+  retry manual prepare sesudah error final; pause membatalkan
+  retry menunggu; behind-live-window seek default sekali.
+  (6) pemisahan logis: koreksi UI (header sembunyi saat
+  SearchPage = satu search bar, gear Pengaturan Profil + dialog
+  Cek update, baris riwayat/saran padat) seluruhnya di
+  MainActivity bagian SearchPage/Profil/header; perubahan media
+  di PlaybackService/PlaybackController/PlaybackQueue/
+  MediaItems/PlaybackPolicy + hunk MainActivity antrean/autoplay.
+  Repo lokal bukan git dan push dilarang, jadi pemisahan commit
+  belum bisa dieksekusi: rencana commit 1 = koreksi UI saja,
+  commit 2 = media service. Perampingan: Playback.kt 929 baris
+  dipecah PlaybackService (service+antrean+retry),
+  PlaybackController (UI MediaController+intent, nilai dibuktikan
+  di KDoc), PlaybackQueue (murni), MediaItems (pengkodean),
+  PlaybackPolicy hanya retry + stop task-removed
+  (needsNotificationPermission di-inline MainActivity). Guard CI
+  tersisa yang menangkap regresi nyata: awaitPointerEvent
+  (freeze v0.4.0) + ExoPlayer.Builder hanya PlaybackService +
+  MediaController.Builder wajib ada; grep ensurePlayer/
+  currentPlayer dihapus.
+  CACAT HP v0.9.1 17:26: autoplay nyala tapi tidak lanjut video
+  berikutnya, antrean terbukti ada (STubeQueue provisional
+  tampil=12 reserve=20, selesai total=32) = autoplay GAGAL
+  terbukti HP untuk laporan kriteria roxmax. Rantai lama
+  ENDED->LaunchedEffect UI->playNext->open bergantung activity
+  hidup + guard opening/handledEndedUrl. Sekarang ENDED
+  ditangani service pemilik antrean; lubang sekelas ditemukan
+  dan ditutup: sinkron antrean provisional tiba sebelum service
+  berpindah video dulu ditolak (antrean service kosong) —
+  sekarang ditahan sebagai niat UI + pendingSync service
+  diterapkan saat transisi, toggle autoplay selalu diterapkan.
+  Log keputusan autoplay lengkap STubePlayback/STubeQueue:
+  ended (autoplay/hasNext/upcoming), toggle, sinkron
+  diterima/menunggu, next kosong, resolve gagal, transisi
+  sukses. Smoke wajib sebelum layak: tiga transisi autoplay
+  beruntun + panel next/prev/stop + dumpsys media_session ada
+  sesi STube + background/screen-off tidak macet. Firebase
+  tetap wishlist ditunda, logo user apa adanya, glass netral.
+- v0.9.2 RONDE 2 vonis roxmax diterapkan LOKAL 2026-12-23,
+  BELUM PUSH (menunggu vonis akhir). (1) QueuePlayer perintah
+  next/prev/stop mengikuti isi antrean (availableCommands +
+  isCommandAvailable + tombol panel enabled), perubahan
+  diberitahukan listener sendiri (onAvailableCommandsChanged)
+  + session extras + setMediaButtonPreferences tiap
+  publishSessionExtras. seekToPrevious standar: >3 dtk ulang
+  lagu, baru mulai lompat sebelumnya (PlaybackPolicy murni).
+  (2) Stop panel tidak lagi melepas sesi/stopSelf: sesi+player
+  dipertahankan, stopping direset, play lagi tersambung sesi
+  sama tanpa bunuh aplikasi; mati lewat onTaskRemoved tidak
+  memutar/onDestroy. (3) Retry Runnable disimpan, dibatalkan
+  eksplisit; removeCallbacksAndMessages(null) hilang total.
+  (4) schedulePrefetchCheck satu Runnable tunggal; prefetch
+  berjalan untuk video sama ditunggu (join) resolveAndPlay,
+  tidak resolve dobel. (5) recordPlayStart hanya sesudah
+  STATE_READY (pendingRecord service, atribusi sumber/sesi dari
+  extras item UI); 403 tidak tercatat. Resume dibaca saja
+  (LocalDb.resumePositionMs); transisi antrean/autoplay mulai
+  nol, resume hanya tap eksplisit user (Riwayat/Beranda).
+  (6) PlaybackPolicy.pickQuality terbesar di bawah batas tanpa
+  asumsi urutan, kosong = null error jujur (service+controller).
+  (7) applySessionExtras buffering dari keadaan nyata (tidak
+  latch true), EXTRA_SESSION_CURRENT_URL dihapus,
+  sendCustomCommand SYNC_QUEUE hasil diperiksa + log + error UI.
+  Perampingan: encode/decodeQueueSync satu ArrayList<Bundle>
+  per entri; pendingNav antrean kronologis ketuk next/prev
+  (dobel tidak hilang); buffer 30-60 dtk (dari 60-120, hemat
+  data skip); UA Chrome satu konstanta STREAM_USER_AGENT
+  extractor+pemutar; nama fully-qualified jadi import;
+  getSupportedTypes CONTENT_TYPE_OTHER disengaja (tidak ada
+  DASH/HLS, grep kosong); guard CI path PlaybackController.kt
+  benar. Verifikasi lokal: compile manual kotlinc file playback
+  + 10 unit test policy/queue lulus, validator sintaks lulus.
+  Gradle penuh BELUM hijau lokal, MainActivity/Compose compile
+  penuh belum terbukti. Paket review:
+  ~/workspace/stube/review/stube-v092-mainactivity.txt.
+- v0.9.2 temuan MainActivity roxmax diterapkan 2026-12-23,
+  push BRANCH review/v0.9.2-media + dispatch CI Gradle penuh
+  (belum merge main/rilis; syarat merge: CI hijau + temuan
+  izin notifikasi & tombol next/prev satu sumber service
+  beres + smoke HP). Izin notifikasi diminta sekali saja,
+  dicek ulang onResume, onRequestPermissionsResult memperbarui
+  state. Tombol next/prev UI hanya dari hasNext/hasPrevious
+  service. Rekonsiliasi LaunchedEffect kunci (url, opening).
+  recordImpressionClick sesudah isPlaying terbukti;
+  CancellationException di open() di-rethrow. SearchPage
+  LazyColumn, onFocusChange SearchPill + komentar mati
+  PlaybackService dihapus.

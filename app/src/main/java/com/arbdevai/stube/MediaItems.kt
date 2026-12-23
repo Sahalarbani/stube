@@ -1,0 +1,173 @@
+package com.arbdevai.stube
+
+import android.os.Bundle
+import androidx.core.net.toUri
+import androidx.media3.common.MediaItem
+import androidx.media3.common.MediaMetadata
+
+/**
+ * Pengkodean MediaItem + Bundle antara UI (MediaController) dan
+ * PlaybackService. Satu-satunya jalur komunikasi UI<->service
+ * adalah MediaController/MediaSession ini — tidak ada singleton
+ * same-process yang dilewati service untuk bicara ke UI.
+ *
+ * MediaItem yang diputar membawa URL stream video di uri, URL
+ * audio terpisah + identitas halaman di extras metadata (dibaca
+ * MediaSource.Factory service untuk MergingMediaSource, dan UI
+ * untuk resync miniplayer dari metadata sesi).
+ */
+object MediaItems {
+    const val EXTRA_AUDIO_URL = "stube_audio_url"
+    const val EXTRA_PAGE_URL = "stube_page_url"
+    const val EXTRA_THUMBNAIL = "stube_thumbnail"
+    const val EXTRA_UPLOADER_AVATAR = "stube_uploader_avatar"
+    const val EXTRA_IS_LIVE = "stube_is_live"
+    const val EXTRA_VIEW_COUNT = "stube_view_count"
+    const val EXTRA_EXTRACTION_MS = "stube_extraction_ms"
+    const val EXTRA_DURATION_SEC = "stube_duration_sec"
+    const val EXTRA_QUALITY_HEIGHT = "stube_quality_height"
+    const val EXTRA_QUALITY_LABEL = "stube_quality_label"
+
+    // Session extras service -> semua controller: keadaan yang
+    // tidak bisa dibaca dari Player standar (error final vs
+    // sedang retry, ada/tidak next/prev antrean service).
+    const val EXTRA_SESSION_ERROR = "stube_session_error"
+    const val EXTRA_SESSION_RETRYING = "stube_session_retrying"
+    const val EXTRA_SESSION_HAS_NEXT = "stube_session_has_next"
+    const val EXTRA_SESSION_HAS_PREVIOUS = "stube_session_has_previous"
+
+    // Sumber + sesi putaran item dari UI, agar service mencatat
+    // recordPlayStart sesudah STATE_READY dengan atribusi benar.
+    const val EXTRA_PLAY_SOURCE = "stube_play_source"
+    const val EXTRA_SESSION_ID = "stube_session_id"
+
+    /**
+     * SATU-SATUNYA custom command sesi. Bukan duplikasi perintah
+     * standar: tidak ada perintah Player standar untuk menyerahkan
+     * antrean berisi halaman yang BELUM ter-resolve jadi stream
+     * (setMediaItems menganggap item siap putar). Next/prev/stop/
+     * play/pause/retry semuanya perintah standar Player.
+     */
+    const val ACTION_SYNC_QUEUE = "com.arbdevai.stube.action.SYNC_QUEUE"
+
+    fun buildMediaItem(
+        video: ResolvedVideo,
+        quality: QualityOption,
+        source: PlaySource = PlaySource.MANUAL,
+        sessionId: String = ""
+    ): MediaItem {
+        val extras = Bundle().apply {
+            quality.audioUrl?.let { putString(EXTRA_AUDIO_URL, it) }
+            putString(EXTRA_PAGE_URL, video.url)
+            video.thumbnail?.let { putString(EXTRA_THUMBNAIL, it) }
+            video.uploaderAvatar?.let {
+                putString(EXTRA_UPLOADER_AVATAR, it)
+            }
+            putBoolean(EXTRA_IS_LIVE, video.isLive)
+            putLong(EXTRA_VIEW_COUNT, video.viewCount)
+            putLong(EXTRA_EXTRACTION_MS, video.extractionMs)
+            putLong(EXTRA_DURATION_SEC, video.durationSec)
+            putString(EXTRA_PLAY_SOURCE, source.key)
+            putString(EXTRA_SESSION_ID, sessionId)
+            putInt(EXTRA_QUALITY_HEIGHT, quality.height)
+            putString(EXTRA_QUALITY_LABEL, quality.label)
+        }
+        val metadata = MediaMetadata.Builder()
+            .setTitle(video.title)
+            .setArtist(video.uploader)
+            .setExtras(extras)
+            .apply {
+                video.thumbnail?.let { setArtworkUri(it.toUri()) }
+            }
+            .build()
+        return MediaItem.Builder()
+            .setMediaId(video.url)
+            .setUri(quality.videoUrl)
+            .setMediaMetadata(metadata)
+            .build()
+    }
+
+    /** Entri antrean dari MediaItem yang sedang diputar. */
+    fun queueEntryOf(item: MediaItem): QueueEntry {
+        val metadata = item.mediaMetadata
+        val extras = metadata.extras
+        return QueueEntry(
+            url = extras?.getString(EXTRA_PAGE_URL) ?: item.mediaId,
+            title = metadata.title?.toString() ?: "",
+            uploader = metadata.artist?.toString() ?: "",
+            thumbnail = extras?.getString(EXTRA_THUMBNAIL),
+            durationSec = extras?.getLong(EXTRA_DURATION_SEC) ?: 0,
+            viewCount = extras?.getLong(EXTRA_VIEW_COUNT) ?: 0,
+            isLive = extras?.getBoolean(EXTRA_IS_LIVE) == true,
+            uploaderAvatar = extras?.getString(EXTRA_UPLOADER_AVATAR)
+        )
+    }
+
+    /**
+     * Format tunggal ramping: satu ArrayList<Bundle> per entri
+     * (bukan delapan array paralel yang mudah tidak sinkron).
+     * Kunci pendek per entri; field kosong tidak ditulis.
+     */
+    fun encodeQueueSync(
+        currentUrl: String,
+        upcoming: List<QueueEntry>,
+        autoplay: Boolean
+    ): Bundle = Bundle().apply {
+        putString(KEY_CURRENT_URL, currentUrl)
+        putBoolean(KEY_AUTOPLAY, autoplay)
+        putParcelableArrayList(
+            KEY_ENTRIES,
+            ArrayList(upcoming.map { entry ->
+                Bundle().apply {
+                    putString("u", entry.url)
+                    putString("t", entry.title)
+                    putString("c", entry.uploader)
+                    entry.thumbnail?.let { putString("th", it) }
+                    entry.uploaderAvatar?.let { putString("av", it) }
+                    putLong("d", entry.durationSec)
+                    putLong("v", entry.viewCount)
+                    putBoolean("l", entry.isLive)
+                }
+            })
+        )
+    }
+
+    data class QueueSync(
+        val currentUrl: String,
+        val upcoming: List<QueueEntry>,
+        val autoplay: Boolean
+    )
+
+    /** Null bila Bundle tidak lengkap/rusak (jangan crash service). */
+    @Suppress("DEPRECATION")
+    fun decodeQueueSync(bundle: Bundle): QueueSync? {
+        val currentUrl = bundle.getString(KEY_CURRENT_URL)
+            ?.takeIf { it.isNotBlank() } ?: return null
+        val bundles = bundle.getParcelableArrayList<Bundle>(
+            KEY_ENTRIES
+        ) ?: return null
+        val entries = bundles.mapNotNull { entry ->
+            val url = entry.getString("u")
+                ?.takeIf { it.isNotBlank() } ?: return@mapNotNull null
+            QueueEntry(
+                url = url,
+                title = entry.getString("t") ?: "",
+                uploader = entry.getString("c") ?: "",
+                thumbnail = entry.getString("th"),
+                durationSec = entry.getLong("d"),
+                viewCount = entry.getLong("v"),
+                isLive = entry.getBoolean("l"),
+                uploaderAvatar = entry.getString("av")
+            )
+        }
+        return QueueSync(
+            currentUrl = currentUrl,
+            upcoming = entries,
+            autoplay = bundle.getBoolean(KEY_AUTOPLAY, true)
+        )
+    }
+
+    private const val KEY_CURRENT_URL = "q_current_url"
+    private const val KEY_AUTOPLAY = "q_autoplay"
+    private const val KEY_ENTRIES = "q_entries"
+}

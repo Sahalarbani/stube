@@ -52,6 +52,18 @@ data class ResolvedVideo(
     val uploaderAvatar: String? = null
 )
 
+/**
+ * User-Agent stream + extractor, SATU sumber. Chrome mobile
+ * ditanam keras disengaja: URL stream googlevideo diterbitkan
+ * untuk klien web dan UA aplikasi asli memicu penolakan di
+ * sebagian video (kelas 403). Extractor dan pemutar wajib UA
+ * yang sama agar stream yang di-resolve tidak ditolak saat
+ * diputar; jangan ganti sepihak.
+ */
+const val STREAM_USER_AGENT =
+    "Mozilla/5.0 (Linux; Android 14) AppleWebKit/537.36 " +
+        "(KHTML, like Gecko) Chrome/131.0 Mobile Safari/537.36"
+
 private class OkHttpDownloader : Downloader() {
     private val client = OkHttpClient.Builder()
         .connectTimeout(8, TimeUnit.SECONDS)
@@ -69,11 +81,7 @@ private class OkHttpDownloader : Downloader() {
             values.forEach { builder.addHeader(name, it) }
         }
         if (builder.build().header("User-Agent") == null) {
-            builder.header(
-                "User-Agent",
-                "Mozilla/5.0 (Linux; Android 14) AppleWebKit/537.36 " +
-                    "(KHTML, like Gecko) Chrome/131.0 Mobile Safari/537.36"
-            )
+            builder.header("User-Agent", STREAM_USER_AGENT)
         }
         val body = request.dataToSend()
         when (request.httpMethod().uppercase()) {

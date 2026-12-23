@@ -34,10 +34,7 @@ import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxHeight
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
-import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.WindowInsets
-import androidx.compose.foundation.rememberScrollState
-import androidx.compose.foundation.verticalScroll
 import androidx.compose.foundation.layout.ime
 import androidx.compose.foundation.layout.navigationBarsPadding
 import androidx.compose.foundation.layout.padding
@@ -96,7 +93,6 @@ import androidx.compose.ui.layout.onSizeChanged
 import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.focus.FocusRequester
 import androidx.compose.ui.focus.focusRequester
-import androidx.compose.ui.focus.onFocusChanged
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.platform.LocalFocusManager
@@ -130,18 +126,22 @@ class MainActivity : ComponentActivity() {
         // Izin notifikasi (Android 13+): panel media/notifikasi
         // pemutaran butuh ini. Ditolak bukan berarti pemutaran
         // mati; state jujur ditampilkan di player.
-        val notifGranted = checkSelfPermission(
-            android.Manifest.permission.POST_NOTIFICATIONS
-        ) == android.content.pm.PackageManager.PERMISSION_GRANTED
-        PlayerController.setNotificationPermissionDenied(
-            PlaybackPolicy.needsNotificationPermission(
-                android.os.Build.VERSION.SDK_INT, notifGranted
-            )
+        refreshNotificationPermission()
+        // Minta izin hanya sekali seumur instalasi: user yang
+        // sudah menolak tidak diganggu dialog tiap onCreate;
+        // status jujur tetap tampil di player dan dicek ulang
+        // tiap onResume (user bisa mengizinkan dari pengaturan).
+        val prefs = getSharedPreferences(
+            "stube_player", Context.MODE_PRIVATE
         )
-        if (PlaybackPolicy.needsNotificationPermission(
-                android.os.Build.VERSION.SDK_INT, notifGranted
-            )
+        if (android.os.Build.VERSION.SDK_INT >= 33 &&
+            checkSelfPermission(
+                android.Manifest.permission.POST_NOTIFICATIONS
+            ) != android.content.pm.PackageManager.PERMISSION_GRANTED &&
+            !prefs.getBoolean("notif_permission_asked", false)
         ) {
+            prefs.edit()
+                .putBoolean("notif_permission_asked", true).apply()
             requestPermissions(
                 arrayOf(android.Manifest.permission.POST_NOTIFICATIONS), 1
             )
@@ -178,7 +178,7 @@ class MainActivity : ComponentActivity() {
 
     override fun onRequestPermissionsResult(
         requestCode: Int,
-        permissions: Array<out String>,
+        permissions: Array<String>,
         grantResults: IntArray
     ) {
         super.onRequestPermissionsResult(
@@ -193,6 +193,23 @@ class MainActivity : ComponentActivity() {
             )
             PlayerController.setNotificationPermissionDenied(!granted)
         }
+    }
+
+    override fun onResume() {
+        super.onResume()
+        // User mungkin baru mengizinkan/menolak dari pengaturan
+        // sistem; state player harus mengikuti keadaan nyata.
+        refreshNotificationPermission()
+    }
+
+    private fun refreshNotificationPermission() {
+        // POST_NOTIFICATIONS hanya ada di Android 13+ (API 33);
+        // di bawah itu notifikasi tidak butuh izin runtime.
+        val denied = android.os.Build.VERSION.SDK_INT >= 33 &&
+            checkSelfPermission(
+                android.Manifest.permission.POST_NOTIFICATIONS
+            ) != android.content.pm.PackageManager.PERMISSION_GRANTED
+        PlayerController.setNotificationPermissionDenied(denied)
     }
 
     override fun onDestroy() {
@@ -285,6 +302,9 @@ fun STubeApp() {
     // Pencarian halaman sendiri (koreksi HP 17:02): riwayat/saran
     // tidak lagi panel melayang menimpa Beranda.
     var searchOpen by remember { mutableStateOf(false) }
+    // Dialog Pengaturan dari ikon gear kecil di Profil (koreksi
+    // HP 17:17: kartu teks besar Pengaturan ditolak user).
+    var settingsOpen by remember { mutableStateOf(false) }
     var suggestions by remember { mutableStateOf<List<String>>(emptyList()) }
     var searchHistory by remember {
         mutableStateOf(SearchHistoryStore.load(context))
@@ -302,6 +322,12 @@ fun STubeApp() {
     var loadGeneration by remember { mutableStateOf(0) }
     var loadingElapsedSec by remember { mutableStateOf(0L) }
     var opening by remember { mutableStateOf(false) }
+    // Klik impresi menunggu bukti pemutaran (sekelas
+    // recordPlayStart sesudah STATE_READY): stream gagal/403
+    // tidak tercatat sebagai klik yang berhasil diputar.
+    var pendingImpressionUrl by remember {
+        mutableStateOf<String?>(null)
+    }
     // Antrean Berikutnya campuran v0.9.0: queue = [video sekarang]
     // + daftar tampil pendek bersih + reserve tersembunyi autoplay.
     // Ranker murni di QueueRanker.kt; di sini hanya adapter tipis:
@@ -347,11 +373,6 @@ fun STubeApp() {
                 .getBoolean("autoplay", true)
         )
     }
-    var prefetched by remember {
-        mutableStateOf<Pair<String, ResolvedVideo>?>(null)
-    }
-    var prefetchError by remember { mutableStateOf<String?>(null) }
-    var handledEndedUrl by remember { mutableStateOf<String?>(null) }
     var openError by remember { mutableStateOf<String?>(null) }
     var update by remember { mutableStateOf<UpdateUiState?>(null) }
     var updateJob by remember { mutableStateOf<Job?>(null) }
@@ -495,6 +516,14 @@ fun STubeApp() {
         queue = listOf(video) + result.playbackOrder
         queueDisplayCount = result.display.size
         if (result.playbackOrder.isNotEmpty()) queueNotice = null
+        // Antrean dimiliki PlaybackService: hasil ranker UI
+        // diserahkan ke sana agar next/prev/autoplay panel,
+        // headset, dan latar belakang bekerja tanpa activity.
+        PlayerController.syncQueue(
+            currentUrl = video.url,
+            upcoming = result.playbackOrder,
+            autoplay = autoplay
+        )
     }
 
     /**
@@ -765,20 +794,25 @@ fun STubeApp() {
         opening = true
         scope.launch {
             try {
-                val cached = prefetched?.takeIf { it.first == video.url }
-                val resolved = cached?.second
-                    ?: ExtractorRepo.resolve(video.url)
-                if (cached != null) prefetched = null
-                prefetchError = null
+                val resolved = ExtractorRepo.resolve(video.url)
                 openError = null
-                handledEndedUrl = null
                 // Catat ke database lokal + ambil posisi resume.
                 // IO singkat; gagal DB = resume 0, video tetap jalan.
+                // Resume dibaca saja; pencatatan putaran
+                // dilakukan PlaybackService sesudah STATE_READY
+                // agar stream 403 tidak tercatat tontonan.
+                // Tap user (termasuk Riwayat) = pilihan eksplisit,
+                // resume posisi tersimpan; transisi autoplay/next
+                // di service selalu mulai dari nol.
+                pendingImpressionUrl = video.url
                 val resumeMs = withContext(Dispatchers.IO) {
-                    LocalDb.recordImpressionClick(video.url)
-                    LocalDb.recordPlayStart(resolved, source, sessionId)
+                    LocalDb.resumePositionMs(
+                        resolved.url, resolved.isLive
+                    )
                 }
-                PlayerController.play(context, resolved, resumeMs)
+                PlayerController.play(
+                    context, resolved, resumeMs, source, sessionId
+                )
                 refreshHistory()
                 if (video.title.isBlank()) {
                     // Dari WebView judul belum diketahui saat antrean
@@ -797,7 +831,11 @@ fun STubeApp() {
                     currentVideo = resolvedItem
                     startQueueBuild(resolvedItem, existing)
                 }
+            } catch (e: CancellationException) {
+                pendingImpressionUrl = null
+                throw e
             } catch (e: Exception) {
+                pendingImpressionUrl = null
                 // Gagal saat player expanded (mis. autoplay berikutnya)
                 // harus terlihat di player, bukan tenggelam di Beranda.
                 if (PlayerController.state.value.mode ==
@@ -821,28 +859,15 @@ fun STubeApp() {
         )
     }
 
-    fun playNext(autoplay: Boolean = false) {
-        // Tampil dulu, reserve sesudahnya: autoplay tidak berhenti
-        // hanya karena daftar tampil habis.
-        val next = queue.getOrNull(1) ?: return
-        open(
-            next,
-            source = if (autoplay) {
-                PlaySource.AUTOPLAY
-            } else {
-                PlaySource.MANUAL
-            },
-            existing = queue.drop(2)
-        )
+    // Next/prev = perintah standar Player ke antrean milik
+    // service (sama persis dengan tombol panel/headset).
+    // Transisi yang terjadi direkonsiliasi efek di bawah.
+    fun playNext() {
+        PlayerController.next()
     }
 
     fun playPrevious() {
-        val previous = playHistory.lastOrNull() ?: return
-        playHistory = playHistory.dropLast(1)
-        open(
-            previous, PlaySource.MANUAL,
-            existing = queue.drop(1), pushHistory = false
-        )
+        PlayerController.previous()
     }
 
     // Cegatan watch dari feed WebView: video ID dilempar ke jalur
@@ -1031,19 +1056,6 @@ fun STubeApp() {
         onDispose { activity?.lifecycle?.removeObserver(observer) }
     }
 
-    // Tombol next/prev notifikasi + panel media masuk lewat
-    // custom command PlaybackService ke handler antrean ini
-    // (ranker/adapter tetap di sini, tidak di-rerank service).
-    val latestPlayNext by rememberUpdatedState({ playNext() })
-    val latestPlayPrevious by rememberUpdatedState({ playPrevious() })
-    DisposableEffect(Unit) {
-        PlayerController.setQueueHandlers(
-            onNext = { latestPlayNext() },
-            onPrevious = { latestPlayPrevious() }
-        )
-        onDispose { PlayerController.setQueueHandlers(null, null) }
-    }
-
     LaunchedEffect(tab) {
         if (tab == AppTab.RIWAYAT) refreshHistory()
     }
@@ -1163,6 +1175,26 @@ fun STubeApp() {
         }
     }
 
+    // Klik impresi dicatat hanya sesudah video terbukti
+    // benar-benar diputar (isPlaying dari service), bukan saat
+    // resolve/play diminta.
+    LaunchedEffect(
+        playerState.url, playerState.isPlaying, pendingImpressionUrl
+    ) {
+        val pending = pendingImpressionUrl ?: return@LaunchedEffect
+        if (!playerState.isPlaying) return@LaunchedEffect
+        val pendingId = videoIdOf(pending)
+        if (pendingId == null ||
+            pendingId != videoIdOf(playerState.url)
+        ) {
+            return@LaunchedEffect
+        }
+        pendingImpressionUrl = null
+        withContext(Dispatchers.IO) {
+            LocalDb.recordImpressionClick(pending)
+        }
+    }
+
     // Video habis sampai akhir: catat selesai (sekali per URL),
     // terlepas dari autoplay nyala/mati.
     LaunchedEffect(playerState.ended, playerState.url) {
@@ -1176,45 +1208,64 @@ fun STubeApp() {
         }
     }
 
-    // Video habis: lanjut antrean bila autoplay nyala. Guard URL
-    // mencegah pemicu dobel selama state ended belum berganti.
-    LaunchedEffect(playerState.ended, playerState.url, autoplay) {
-        if (playerState.ended && autoplay &&
-            handledEndedUrl != playerState.url &&
-            queue.size > 1
+    // Autoplay lanjut antrean + prefetch berikutnya dikerjakan
+    // PlaybackService (pemilik antrean), bukan UI: tetap jalan
+    // saat activity mati/latar belakang. Di sini hanya
+    // rekonsiliasi tampilan bila service berpindah video
+    // (next/prev/autoplay panel/headset/latar): antrean UI
+    // digeser, lalu antrean dibangun ulang untuk video baru
+    // dan disinkronkan kembali ke service.
+    // opening masuk kunci: transisi service yang terjadi saat
+    // UI membuka video tidak hilang permanen; begitu opening
+    // selesai efek jalan lagi dan merekonsiliasi URL terakhir.
+    LaunchedEffect(playerState.url, opening) {
+        val url = playerState.url
+        // opening = UI sedang membuka video pilihan user;
+        // URL lama yang masih tampil bukan transisi service.
+        if (url.isBlank() || playerState.mode == PlayerMode.NONE ||
+            opening
         ) {
-            handledEndedUrl = playerState.url
-            playNext(autoplay = true)
+            return@LaunchedEffect
         }
-    }
-
-    // Prefetch resolve video berikutnya saat sisa <= 30 detik agar
-    // lanjut autoplay tidak menunggu ekstraksi. Loop membaca state
-    // terbaru tanpa me-restart resolve tiap refresh posisi. Gagal
-    // prefetch hanya dicatat; open() mencoba lagi + tampilkan sebab.
-    val latestPlayerState by rememberUpdatedState(playerState)
-    val latestQueue by rememberUpdatedState(queue)
-    LaunchedEffect(playerState.url, autoplay) {
-        if (!autoplay) return@LaunchedEffect
-        while (true) {
-            val current = latestPlayerState
-            val next = latestQueue.getOrNull(1)
-            val remaining = current.durationMs - current.positionMs
-            if (next != null && !current.isLive &&
-                current.durationMs > 0 && remaining in 1..30_000 &&
-                prefetched?.first != next.url
-            ) {
-                try {
-                    prefetched = next.url to ExtractorRepo.resolve(next.url)
-                    prefetchError = null
-                } catch (e: Exception) {
-                    prefetchError = e.message
-                }
-                break
-            }
-            if (current.mode == PlayerMode.NONE || current.ended) break
-            delay(2_000)
+        val current = currentVideo
+        if (current?.url == url) return@LaunchedEffect
+        val index = queue.indexOfFirst { it.url == url }
+        val adopted = if (index >= 0) {
+            queue[index]
+        } else {
+            VideoItem(
+                url = url,
+                title = playerState.title,
+                uploader = playerState.uploader,
+                durationSec = playerState.durationMs / 1000,
+                viewCount = playerState.viewCount,
+                thumbnail = playerState.thumbnail,
+                isLive = playerState.isLive,
+                uploaderAvatar = playerState.uploaderAvatar
+            )
         }
+        val remaining = if (index >= 0) {
+            queue.drop(index + 1)
+        } else {
+            emptyList()
+        }
+        if (current != null && current.url != url) {
+            playHistory = (playHistory + current).takeLast(20)
+        }
+        currentSource = if (current != null &&
+            handledCompletedUrl == current.url
+        ) {
+            PlaySource.AUTOPLAY
+        } else {
+            PlaySource.MANUAL
+        }
+        playStartedAt = System.currentTimeMillis()
+        currentVideo = adopted
+        queue = listOf(adopted) + remaining
+        queueDisplayCount =
+            (queueDisplayCount - index.coerceAtLeast(0))
+                .coerceAtLeast(0)
+        startQueueBuild(adopted, remaining)
     }
 
     // Inti permintaan user: kembali saat video jalan = menyusut jadi
@@ -1242,7 +1293,10 @@ fun STubeApp() {
                 .fillMaxSize()
                 .statusBarsPadding()
         ) {
-            if (!fullscreen) {
+            // Halaman pencarian punya search bar sendiri; header
+            // global disembunyikan saat terbuka agar tidak dobel
+            // (koreksi HP user 17:17).
+            if (!fullscreen && !searchOpen) {
                 Row(
                     modifier = Modifier
                         .fillMaxWidth()
@@ -1334,11 +1388,10 @@ fun STubeApp() {
                         modifier = Modifier
                             .fillMaxSize()
                             .padding(
-                                top = if (tab == AppTab.PROFIL) {
-                                    Tokens.BottomClearance
-                                } else {
-                                    Tokens.SpaceXs
-                                },
+                                // Gear Pengaturan melayang kecil
+                                // di Profil, tidak lagi kartu
+                                // besar yang makan ruang atas.
+                                top = Tokens.SpaceXs,
                                 bottom = Tokens.NavClearance
                             )
                     )
@@ -1429,6 +1482,13 @@ fun STubeApp() {
                                         ) {
                                             queueDisplayCount--
                                         }
+                                        currentVideo?.let { current ->
+                                            PlayerController.syncQueue(
+                                                currentUrl = current.url,
+                                                upcoming = queue.drop(1),
+                                                autoplay = autoplay
+                                            )
+                                        }
                                     }
                                     scope.launch(Dispatchers.IO) {
                                         LocalDb.recordNotInterested(video)
@@ -1472,58 +1532,32 @@ fun STubeApp() {
                 }
                 }
                 if (tab == AppTab.PROFIL && !searchOpen) {
-                    // Pengaturan STube di halaman Profil; cek update
-                    // manual pindah ke sini dari header (v0.9.1).
-                    Column(
+                    // Cukup ikon gear kecil melayang (koreksi HP
+                    // 17:17); isi Pengaturan (versi + Cek update)
+                    // di dialog, bukan kartu teks memenuhi layar.
+                    IconButton(
+                        onClick = { settingsOpen = true },
                         modifier = Modifier
-                            .align(Alignment.TopCenter)
-                            .fillMaxWidth()
+                            .align(Alignment.TopEnd)
                             .padding(
                                 horizontal = Tokens.ScreenMargin,
                                 vertical = Tokens.SpaceSm
                             )
-                            .clip(
-                                RoundedCornerShape(Tokens.RadiusCard)
-                            )
+                            .clip(CircleShape)
                             .background(Tokens.GlassFillStrong)
                             .border(
                                 Tokens.BorderWidth,
                                 Tokens.GlassBorder,
-                                RoundedCornerShape(Tokens.RadiusCard)
-                            )
-                            .padding(
-                                horizontal = Tokens.SpaceLg,
-                                vertical = Tokens.SpaceMd
+                                CircleShape
                             )
                     ) {
-                        Text(
-                            "Pengaturan",
-                            color = Tokens.TextPrimary,
-                            fontSize = Tokens.TextBody,
-                            fontWeight = FontWeight.Bold
+                        Icon(
+                            painterResource(R.drawable.ic_settings),
+                            contentDescription = "Pengaturan",
+                            tint = Tokens.TextPrimary,
+                            modifier = Modifier
+                                .size(Tokens.IconSizeSmall)
                         )
-                        Row(
-                            verticalAlignment =
-                                Alignment.CenterVertically
-                        ) {
-                            Text(
-                                "STube ${BuildConfig.VERSION_NAME}",
-                                color = Tokens.TextSecondary,
-                                fontSize = Tokens.TextMeta,
-                                modifier = Modifier.weight(1f)
-                            )
-                            TextButton(
-                                onClick = {
-                                    checkUpdate(manual = true)
-                                }
-                            ) {
-                                Text(
-                                    "Cek update",
-                                    color = Tokens.Accent,
-                                    fontSize = Tokens.TextMeta
-                                )
-                            }
-                        }
                     }
                 }
                 if (searchOpen) {
@@ -1601,8 +1635,11 @@ fun STubeApp() {
                     }
                 },
                 autoplay = autoplay,
-                hasNext = queue.size > 1,
-                hasPrevious = playHistory.isNotEmpty(),
+                // Satu sumber kebenaran: antrean service lewat
+                // session extras. Queue/playHistory UI bisa beda
+                // dari antrean service, tidak dipakai di sini.
+                hasNext = playerState.hasNext,
+                hasPrevious = playerState.hasPrevious,
                 onOpenNext = { video ->
                     open(
                         video, PlaySource.MANUAL,
@@ -1618,6 +1655,18 @@ fun STubeApp() {
                     context.getSharedPreferences(
                         "stube_player", Context.MODE_PRIVATE
                     ).edit().putBoolean("autoplay", autoplay).apply()
+                    Log.i(
+                        "STubeQueue",
+                        "toggle autoplay=$autoplay " +
+                            "upcoming=${queue.size - 1}"
+                    )
+                    currentVideo?.let { video ->
+                        PlayerController.syncQueue(
+                            currentUrl = video.url,
+                            upcoming = queue.drop(1),
+                            autoplay = autoplay
+                        )
+                    }
                 },
                 onToggleFullscreen = {
                     fullscreen = !fullscreen
@@ -1697,6 +1746,31 @@ fun STubeApp() {
             text = { Text(error ?: "") },
             confirmButton = {
                 TextButton(onClick = { error = null }) { Text("Tutup") }
+            }
+        )
+    }
+
+    if (settingsOpen) {
+        AlertDialog(
+            onDismissRequest = { settingsOpen = false },
+            title = { Text("Pengaturan") },
+            text = {
+                Text("STube ${BuildConfig.VERSION_NAME}")
+            },
+            confirmButton = {
+                TextButton(
+                    onClick = {
+                        settingsOpen = false
+                        checkUpdate(manual = true)
+                    }
+                ) {
+                    Text("Cek update", color = Tokens.Accent)
+                }
+            },
+            dismissButton = {
+                TextButton(onClick = { settingsOpen = false }) {
+                    Text("Tutup")
+                }
             }
         )
     }
@@ -1892,7 +1966,6 @@ fun SearchPage(
             SearchPill(
                 query = query,
                 onQueryChange = onQueryChange,
-                onFocusChange = {},
                 onSearch = onSearch,
                 onClear = onClearQuery,
                 modifier = Modifier.weight(1f),
@@ -1903,8 +1976,7 @@ fun SearchPage(
             Row(
                 verticalAlignment = Alignment.CenterVertically,
                 modifier = Modifier.padding(
-                    horizontal = Tokens.SpaceSm,
-                    vertical = Tokens.SpaceXs
+                    horizontal = Tokens.SpaceSm
                 )
             ) {
                 Text(
@@ -1914,13 +1986,19 @@ fun SearchPage(
                     fontWeight = FontWeight.Bold,
                     modifier = Modifier.weight(1f)
                 )
-                TextButton(onClick = onClearHistory) {
-                    Text(
-                        "Hapus semua",
-                        color = Tokens.Accent,
-                        fontSize = Tokens.TextMeta
-                    )
-                }
+                // Teks klik padat, bukan TextButton 48dp yang
+                // boros ruang (koreksi HP 17:17).
+                Text(
+                    "Hapus semua",
+                    color = Tokens.Accent,
+                    fontSize = Tokens.TextMeta,
+                    modifier = Modifier
+                        .clickable { onClearHistory() }
+                        .padding(
+                            horizontal = Tokens.SpaceSm,
+                            vertical = Tokens.SpaceXs
+                        )
+                )
             }
         }
         if (rows.isEmpty()) {
@@ -1936,20 +2014,21 @@ fun SearchPage(
                 modifier = Modifier.padding(Tokens.SpaceLg)
             )
         } else {
-            Column(
+            LazyColumn(
                 modifier = Modifier
                     .fillMaxWidth()
                     .weight(1f)
-                    .verticalScroll(rememberScrollState())
             ) {
-                rows.forEach { item ->
+                items(rows) { item ->
+                    // Baris dense (koreksi HP 17:17): padding
+                    // kecil, tombol hapus bukan IconButton 48dp.
                     Row(
                         modifier = Modifier
                             .fillMaxWidth()
                             .clickable { onPick(item) }
                             .padding(
-                                horizontal = Tokens.SpaceMd,
-                                vertical = Tokens.SpaceMd
+                                horizontal = Tokens.SpaceSm,
+                                vertical = Tokens.SpaceSm
                             ),
                         verticalAlignment = Alignment.CenterVertically
                     ) {
@@ -1966,7 +2045,7 @@ fun SearchPage(
                             modifier = Modifier
                                 .size(Tokens.IconSizeSmall)
                         )
-                        Spacer(Modifier.width(Tokens.SpaceMd))
+                        Spacer(Modifier.width(Tokens.SpaceSm))
                         Text(
                             item,
                             color = Tokens.TextPrimary,
@@ -1976,24 +2055,24 @@ fun SearchPage(
                             modifier = Modifier.weight(1f)
                         )
                         if (showHistory) {
-                            IconButton(
-                                onClick = {
-                                    onDeleteHistoryItem(item)
-                                }
-                            ) {
-                                Icon(
-                                    Icons.Filled.Close,
-                                    contentDescription =
-                                        "Hapus riwayat $item",
-                                    tint = Tokens.TextSecondary,
-                                    modifier = Modifier
-                                        .size(Tokens.IconSizeSmall)
-                                )
-                            }
+                            Icon(
+                                Icons.Filled.Close,
+                                contentDescription =
+                                    "Hapus riwayat $item",
+                                tint = Tokens.TextSecondary,
+                                modifier = Modifier
+                                    .clickable {
+                                        onDeleteHistoryItem(item)
+                                    }
+                                    .padding(Tokens.SpaceXs)
+                                    .size(Tokens.IconSizeSmall)
+                            )
                         }
                     }
                 }
-                Spacer(Modifier.height(Tokens.BottomClearance))
+                item {
+                    Spacer(Modifier.height(Tokens.BottomClearance))
+                }
             }
         }
     }
@@ -2003,7 +2082,6 @@ fun SearchPage(
 fun SearchPill(
     query: String,
     onQueryChange: (String) -> Unit,
-    onFocusChange: (Boolean) -> Unit,
     onSearch: () -> Unit,
     onClear: () -> Unit,
     modifier: Modifier = Modifier,
@@ -2033,7 +2111,6 @@ fun SearchPill(
             modifier = Modifier
                 .weight(1f)
                 .focusRequester(focusRequester)
-                .onFocusChanged { onFocusChange(it.isFocused) }
                 .padding(vertical = Tokens.SpaceMd),
             singleLine = true,
             textStyle = TextStyle(
