@@ -172,3 +172,5 @@
   payload, murni). Unit test PersonalFeedTest + CI
   testReleaseUnitTest sebelum assemble. google-services.json masuk
   .gitignore (pola Sboard: secret, tidak di-commit).
+- CI 51273566439 merah: task unit test harus :app:testReleaseUnitTest
+  (tanpa prefix modul = task tidak ditemukan di root project).

@@ -60,7 +60,7 @@ jobs:
           chmod 600 "$RUNNER_TEMP/signing/release.keystore"
 
       - name: Unit test logika personal + merge sync
-        run: ./gradlew testReleaseUnitTest --stacktrace
+        run: ./gradlew :app:testReleaseUnitTest --stacktrace
 
       - name: Build signed release APK
         env:
