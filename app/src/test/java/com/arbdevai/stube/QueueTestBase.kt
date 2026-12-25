@@ -10,7 +10,6 @@ import org.junit.Test
  * Kriteria antrean campuran v0.9.0 (rancangan user+Pablo+roxmax).
  * Ranker murni: semua test jalan di JVM tanpa Android/player.
  */
-class QueueRankerTest {
 
 open class QueueTestBase {
     internal val now = 1_700_000_000_000L
