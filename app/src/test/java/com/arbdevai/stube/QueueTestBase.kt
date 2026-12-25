@@ -86,3 +86,4 @@ open class QueueTestBase {
 
     // Kriteria roxmax 1: contoh nyata SAMPAI MENUTUP MATA.
 }
+}
