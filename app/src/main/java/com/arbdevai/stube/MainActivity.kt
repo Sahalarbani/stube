@@ -2612,7 +2612,10 @@ fun STubeApp() {
     )
     BackHandler(
         enabled = backAction != BackAction.EXIT_APP &&
-            backAction != BackAction.CLOSE_DIALOG_OR_SHEET &&
+            (backAction != BackAction.CLOSE_DIALOG_OR_SHEET ||
+                (openError != null &&
+                    playerState.mode !=
+                    PlayerMode.EXPANDED)) &&
             backAction != BackAction.CLOSE_WEB_POPUP &&
             backAction != BackAction.WEB_GO_BACK &&
             // Tab web tanpa lapisan: WebFeed yang memutuskan
@@ -2624,6 +2627,13 @@ fun STubeApp() {
                 channelError == null)
     ) {
         when (backAction) {
+            BackAction.CLOSE_DIALOG_OR_SHEET -> {
+                // Overlay error satu jendela: back menutupnya
+                // di sini; dialog jendela terpisah tetap
+                // menangani back-nya sendiri.
+                openError = null
+                failedOpenVideo = null
+            }
             BackAction.EXIT_FULLSCREEN -> {
                 fullscreen = false
                 (context as? Activity)?.requestedOrientation =
@@ -3427,66 +3437,129 @@ fun STubeApp() {
 }
     }
 
-    // Error membuka video di luar player expanded: dialog di
-    // atas daftar yang tetap utuh. Tutup/back kembali memilih
-    // video lain; coba lagi hanya bila bukan permanen.
+    // Error membuka video di luar player expanded: overlay
+    // SATU jendela di atas daftar utuh, BUKAN AlertDialog.
+    // Bukti HP 2026-12-26 01:55 v0.18.0: dialog tampil tapi
+    // tombol Putar lewat web/Tutup tidak merespons, musik
+    // miniplayer jalan, playWhenReady toggle berulang di log
+    // (sentuhan sampai ke activity, bukan tombol dialog),
+    // tanpa ANR; user force-stop 01:56:39. Overlay ini
+    // memegang sentuhnya sendiri: scrim ketuk = tutup,
+    // kartu menelan ketuk, tombol besar, back ditangani
+    // BackHandler utama (CLOSE_DIALOG_OR_SHEET + openError).
     if (openError != null &&
         playerState.mode != PlayerMode.EXPANDED
     ) {
-        AlertDialog(
-            onDismissRequest = {
-                openError = null
-                failedOpenVideo = null
-            },
-            title = { Text("Video tidak bisa diputar") },
-            text = {
+        Box(
+            modifier = Modifier
+                .fillMaxSize()
+                .background(Color.Black.copy(alpha = 0.62f))
+                .clickable(
+                    interactionSource = remember {
+                        MutableInteractionSource()
+                    },
+                    indication = null
+                ) {
+                    Log.i("STubeExtract", "overlay error tutup scrim")
+                    openError = null
+                    failedOpenVideo = null
+                },
+            contentAlignment = Alignment.Center
+        ) {
+            Column(
+                modifier = Modifier
+                    .padding(horizontal = Tokens.SpaceXl)
+                    .clip(RoundedCornerShape(Tokens.RadiusCard))
+                    .background(Tokens.GlassFillStrong)
+                    .border(
+                        Tokens.BorderWidth,
+                        Tokens.GlassBorder,
+                        RoundedCornerShape(Tokens.RadiusCard)
+                    )
+                    .clickable(
+                        interactionSource = remember {
+                            MutableInteractionSource()
+                        },
+                        indication = null
+                    ) {}
+                    .padding(Tokens.SpaceXl)
+            ) {
+                Text(
+                    "Video tidak bisa diputar",
+                    color = Tokens.TextPrimary,
+                    fontSize = Tokens.TextTitle,
+                    fontWeight = FontWeight.Bold
+                )
+                Spacer(Modifier.height(Tokens.SpaceMd))
                 Text(
                     (openError ?: "") +
                         "\n\nBisa dicoba lewat web YouTube " +
                         "di dalam STube (sesi login sama). " +
                         "Sebagian video anak memang hanya " +
-                        "diizinkan di web/aplikasi resmi."
+                        "diizinkan di web/aplikasi resmi.",
+                    color = Tokens.TextSecondary,
+                    fontSize = Tokens.TextBody
                 )
-            },
-            confirmButton = {
-                val fallbackVideo = failedOpenVideo
-                if (fallbackVideo != null) {
-                    TextButton(onClick = {
-                        openError = null
-                        failedOpenVideo = null
-                        if (playerState.isPlaying) {
-                            PlayerController.togglePlayPause()
+                Spacer(Modifier.height(Tokens.SpaceLg))
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    horizontalArrangement = Arrangement.End,
+                    verticalAlignment = Alignment.CenterVertically
+                ) {
+                    val retryVideo = failedOpenVideo
+                    if (failedOpenPermanent || retryVideo == null) {
+                        TextButton(onClick = {
+                            Log.i(
+                                "STubeExtract",
+                                "overlay error tutup tombol"
+                            )
+                            openError = null
+                            failedOpenVideo = null
+                        }) {
+                            Text("Tutup", color = Tokens.Accent)
                         }
-                        webFallbackVideo = fallbackVideo
-                    }) {
-                        Text(
-                            "Putar lewat web",
-                            color = Tokens.Accent
-                        )
+                    } else {
+                        TextButton(onClick = {
+                            val retrySource = failedOpenSource
+                            val retryExisting = failedOpenExisting
+                            openError = null
+                            failedOpenVideo = null
+                            open(
+                                retryVideo, retrySource,
+                                retryExisting
+                            )
+                        }) {
+                            Text(
+                                "Coba lagi",
+                                color = Tokens.Accent
+                            )
+                        }
+                    }
+                    val fallbackVideo = failedOpenVideo
+                    if (fallbackVideo != null) {
+                        TextButton(onClick = {
+                            Log.i(
+                                "STubeExtract",
+                                "overlay error putar lewat web"
+                            )
+                            openError = null
+                            failedOpenVideo = null
+                            if (playerState.isPlaying) {
+                                PlayerController
+                                    .togglePlayPause()
+                            }
+                            webFallbackVideo = fallbackVideo
+                        }) {
+                            Text(
+                                "Putar lewat web",
+                                color = Tokens.Accent,
+                                fontWeight = FontWeight.Bold
+                            )
+                        }
                     }
                 }
-            },
-            dismissButton = {
-                val retryVideo = failedOpenVideo
-                if (failedOpenPermanent || retryVideo == null) {
-                    TextButton(onClick = {
-                        openError = null
-                        failedOpenVideo = null
-                    }) { Text("Tutup", color = Tokens.Accent) }
-                } else if (retryVideo != null) {
-                    TextButton(onClick = {
-                        val retrySource = failedOpenSource
-                        val retryExisting = failedOpenExisting
-                        openError = null
-                        failedOpenVideo = null
-                        open(
-                            retryVideo, retrySource,
-                            retryExisting
-                        )
-                    }) { Text("Coba lagi", color = Tokens.Accent) }
-                }
             }
-        )
+        }
     }
 
     webFallbackVideo?.let { fallback ->

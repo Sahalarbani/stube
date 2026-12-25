@@ -1274,3 +1274,20 @@
   tidak dicegat khusus fallback, musik native di-pause,
   tombol Buka YouTube eksternal, back WebView lalu
   tutup. Bukan impersonasi Kids/bypass umur.
+
+- v0.18.1 DIALOG ERROR MATI (bukti HP 2026-12-26 01:55
+  screenshot + log DevMCP: v0.18.0 terpasang 01:52:56,
+  UNPLAYABLE videoId=5aY_P4-xX00 01:55:02, dialog Video
+  tidak bisa diputar tampil, tombol Putar lewat web/Tutup
+  tidak merespons kata user, musik miniplayer jalan,
+  playWhenReady toggle berulang 01:55:11-01:55:43 di log,
+  TIDAK ada ANR/crash, user force-stop 01:56:39, gfxinfo
+  proses baru janky 35,9% median 40ms). Sebab persis
+  jendela AlertDialog tidak terbukti; yang terbukti
+  sentuhan sampai activity tapi tombol dialog tidak
+  bekerja. Perbaikan: error buka video jadi overlay SATU
+  jendela (scrim ketuk tutup, kartu menelan ketuk, tombol
+  besar, log STubeExtract tiap aksi), back ditutup
+  BackHandler utama khusus overlay ini. Phone-proof
+  BELUM: kartun gagal, Tutup/Putar lewat web/back/scrim
+  merespons, miniplayer tidak kena sentuh di baliknya.
