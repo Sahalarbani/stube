@@ -163,6 +163,7 @@ import okhttp3.OkHttpClient
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
 internal fun PlayerSettingsSheet(state: PlayerUiState, onDismiss: () -> Unit) {
+    val context = LocalContext.current
     ModalBottomSheet(
         onDismissRequest = { onDismiss() },
         sheetState = rememberModalBottomSheetState(),

@@ -464,7 +464,6 @@ fun ExpandedPlayer(
             { readVolumeLevel() }, { applyVolumeLevel(it) },
             { readBrightnessLevel() }, { applyBrightnessLevel(it) }
         )
-        }
 
         if (!fullscreen) PlayerBelow(
             state, commentsData, commentsLoading, commentsError,
