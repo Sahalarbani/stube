@@ -1357,3 +1357,25 @@
   mulai/selesai/batal. Phone-proof BELUM: klik Doraemon
   indikator hilang dialog tampil, Tutup langsung hilang,
   Putar lewat web halaman tampil, Batal/back jalan.
+
+- v0.19.0 FREEZE AKAR (2026-12-26): bukti HP v0.18.4
+  terpasang 04:18:52, klik Upin&Ipin resolve UNPLAYABLE
+  gagal 228ms 04:20:55 tapi UI freeze geser tidak mau;
+  gfxinfo 38 frame janky 73,68% median 44ms p90 900ms
+  p99 1700ms, GC 23MB. Akar pola: tap open() menulis
+  currentVideo+queue+manual* state root monolit 6.653
+  baris sebelum resolve -> recompose+draw feed penuh;
+  feed tetap ter-compose di bawah search/channel/
+  playlist/expanded; variantDisplay+merge pool di main;
+  ticker loading menulis state root tiap detik; belasan
+  thumbnail+avatar fetch/decode bersamaan avatar ikut
+  720px; cek update berebut cold start. Perbaikan:
+  state root hanya ditulis sesudah resolve SUKSES
+  (gagal/batal root tidak berubah), loadJob feed
+  dibatalkan saat opening, feed/riwayat tidak
+  ter-compose saat lapisan atas aktif, variant di
+  Dispatchers.Default, ticker milik SkeletonList,
+  ImageCache semaphore 3 + avatar maks 128px/thumb
+  640px, cek update tunda 8 dtk. R8/baseline profile
+  TIDAK diaktifkan tanpa bukti HP (risiko extractor).
+  Phone-proof BELUM.

@@ -8,6 +8,8 @@ import java.io.File
 import java.security.MessageDigest
 import kotlin.coroutines.resume
 import kotlinx.coroutines.suspendCancellableCoroutine
+import kotlinx.coroutines.sync.Semaphore
+import kotlinx.coroutines.sync.withPermit
 import okhttp3.Call
 import okhttp3.Callback
 import okhttp3.OkHttpClient
@@ -25,6 +27,10 @@ import java.io.IOException
  */
 object ImageCache {
     private val client = OkHttpClient()
+    // Maks 3 fetch+decode bersamaan: feed cold start
+    // memicu belasan thumbnail+avatar sekaligus di
+    // Helio G35 (GC 23MB, frame p90 900ms 04:20).
+    private val gate = Semaphore(3)
     private val memory = object : LruCache<String, Bitmap>(
         24 * 1024
     ) {
@@ -37,7 +43,7 @@ object ImageCache {
             .digest(url.toByteArray())
             .joinToString("") { "%02x".format(it) }
 
-    private fun decodeDownsampled(bytes: ByteArray): Bitmap? {
+    private fun decodeDownsampled(bytes: ByteArray, maxPx: Int): Bitmap? {
         val bounds = BitmapFactory.Options().apply {
             inJustDecodeBounds = true
         }
@@ -47,7 +53,7 @@ object ImageCache {
         }
         var sample = 1
         while (maxOf(bounds.outWidth, bounds.outHeight) /
-            (sample * 2) >= 720
+            (sample * 2) >= maxPx
         ) {
             sample *= 2
         }
@@ -71,29 +77,34 @@ object ImageCache {
         }
     }
 
-    suspend fun load(context: Context, url: String): Bitmap? {
-        memory.get(url)?.let { return it }
+    suspend fun load(
+        context: Context,
+        url: String,
+        maxPx: Int = 640
+    ): Bitmap? = gate.withPermit {
+        val memKey = "$url#$maxPx"
+        memory.get(memKey)?.let { return@withPermit it }
         val dir = File(context.cacheDir, "thumbs")
         val file = File(dir, key(url))
         if (file.exists()) {
             val bytes = runCatching { file.readBytes() }
                 .getOrNull()
-            val bmp = bytes?.let { decodeDownsampled(it) }
+            val bmp = bytes?.let { decodeDownsampled(it, maxPx) }
             if (bmp != null) {
-                memory.put(url, bmp)
-                return bmp
+                memory.put(memKey, bmp)
+                return@withPermit bmp
             }
             file.delete()
         }
-        val bytes = fetch(url) ?: return null
-        val bmp = decodeDownsampled(bytes) ?: return null
-        memory.put(url, bmp)
+        val bytes = fetch(url) ?: return@withPermit null
+        val bmp = decodeDownsampled(bytes, maxPx) ?: return@withPermit null
+        memory.put(memKey, bmp)
         runCatching {
             dir.mkdirs()
             file.writeBytes(bytes)
             pruneDisk(dir)
         }
-        return bmp
+        bmp
     }
 
     private suspend fun fetch(url: String): ByteArray? =

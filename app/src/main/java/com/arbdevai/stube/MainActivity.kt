@@ -919,16 +919,6 @@ fun STubeApp() {
             loadingElapsedSec = 0
         }
         loadJob = scope.launch {
-            val ticker = launch {
-                val startedAt = System.currentTimeMillis()
-                while (true) {
-                    delay(1_000)
-                    if (generation == loadGeneration && loading) {
-                        loadingElapsedSec =
-                            (System.currentTimeMillis() - startedAt) / 1000
-                    }
-                }
-            }
             val deferred = CoroutineScope(
                 Dispatchers.IO + SupervisorJob()
             ).async {
@@ -957,12 +947,10 @@ fun STubeApp() {
                 }
             } catch (e: CancellationException) {
                 deferred.cancel()
-                ticker.cancel()
                 throw e
             } catch (e: Exception) {
                 null
             }
-            ticker.cancel()
             if (generation != loadGeneration) return@launch
             feedRefreshing = false
             when {
@@ -978,7 +966,9 @@ fun STubeApp() {
                             return@launch
                         }
                         val now = System.currentTimeMillis()
-                        val variantResult = variantDisplay(
+                        val variantResult =
+                            withContext(Dispatchers.Default) {
+                            variantDisplay(
                             pool = mergeFeedPool(
                                 result, previous.pool
                             ),
@@ -990,7 +980,11 @@ fun STubeApp() {
                             excludedIds = excluded,
                             nowMs = now,
                             fetchedAtMs = now
-                        )
+                            )
+                            }
+                        if (generation != loadGeneration) {
+                            return@launch
+                        }
                         applyVariantResult(
                             cacheKey, variantResult, "jaringan"
                         )
@@ -1676,6 +1670,13 @@ fun STubeApp() {
         // 2026-12-26 01:32: Membuka video macet, UI terkunci).
         openingJob?.cancel()
         openingDeferred?.cancel()
+        // Hentikan kerja feed latar saat opening: fetch/
+        // ranking feed tidak berebut CPU/jaringan dengan
+        // resolve + frame indikator.
+        loadJob?.cancel()
+        loadGeneration++
+        feedRefreshing = false
+        loading = false
         val generation = ++openingGeneration
         Log.i(
             "STubeExtract",
@@ -1690,24 +1691,13 @@ fun STubeApp() {
         ) {
             playHistory = (playHistory + previous).takeLast(20)
         }
-        currentVideo = video
-        if (manualOrderArg != null) {
-            // Antrean playlist manual apa adanya.
-            queue = manualOrderArg
-            queueDisplayCount = (manualOrderArg.size - 1)
-                .coerceAtLeast(0)
-            queueNotice = null
-            queueNoticeSticky = false
-            queueBuilding = false
-        } else {
-            manualQueueTitle = null
-            manualOrder = emptyList()
-            manualPlaylistDetail = null
-            manualGeneration++
-            manualJob?.cancel()
-            queue = listOf(video)
-            queueDisplayCount = 0
-        }
+        // JANGAN tulis currentVideo/queue/manual* di sini:
+        // state itu dibaca root monolit, satu tap memaksa
+        // recompose+draw seluruh feed (bukti gfxinfo
+        // 04:20 p90 900ms, resolve gagal 228ms tapi UI
+        // freeze). State root baru ditulis sesudah resolve
+        // SUKSES; gagal/batal = root tidak berubah sama
+        // sekali, video lama tetap apa adanya.
         openingState.active = true
         // Resolve jalan SEKALI; related antrean diambil dari
         // StreamInfo yang sama (v0.9.9), bukan fetch kedua
@@ -1744,6 +1734,23 @@ fun STubeApp() {
                 // Tap user (termasuk Riwayat) = pilihan eksplisit,
                 // resume posisi tersimpan; transisi autoplay/next
                 // di service selalu mulai dari nol.
+                currentVideo = video
+                if (manualOrderArg != null) {
+                    queue = manualOrderArg
+                    queueDisplayCount =
+                        (manualOrderArg.size - 1).coerceAtLeast(0)
+                    queueNotice = null
+                    queueNoticeSticky = false
+                    queueBuilding = false
+                } else {
+                    manualQueueTitle = null
+                    manualOrder = emptyList()
+                    manualPlaylistDetail = null
+                    manualGeneration++
+                    manualJob?.cancel()
+                    queue = listOf(video)
+                    queueDisplayCount = 0
+                }
                 pendingImpressionUrl = video.url
                 val resumeMs = withContext(Dispatchers.IO) {
                     LocalDb.resumePositionMs(
@@ -1817,14 +1824,6 @@ fun STubeApp() {
                     queueJob = null
                     queueBuilding = false
                 }
-                currentVideo = if (previous != null &&
-                    PlayerController.state.value.url ==
-                    previous.url
-                ) previous else null
-                if (currentVideo == null) {
-                    queue = emptyList()
-                    queueDisplayCount = 0
-                }
                 openErrorState.show(
                     "Jaringan lambat, video belum " +
                         "terbuka dalam 25 detik. Coba lagi " +
@@ -1862,18 +1861,6 @@ fun STubeApp() {
                 // masih itu; tanpa player lama, tidak ada video
                 // sekarang (miniplayer lama tidak nyangkut ke
                 // video gagal). Daftar feed TIDAK disentuh.
-                currentVideo = if (previous != null &&
-                    PlayerController.state.value.url ==
-                    previous.url
-                ) {
-                    previous
-                } else {
-                    null
-                }
-                if (currentVideo == null) {
-                    queue = emptyList()
-                    queueDisplayCount = 0
-                }
                 if (failure.permanent) {
                     // Buang dari daftar tampil agar user langsung
                     // pilih lain, bukan ketuk video mati lagi.
@@ -1910,18 +1897,7 @@ fun STubeApp() {
         queueJob?.cancel()
         queueJob = null
         queueBuilding = false
-        // Musik/video lama tetap jalan apa adanya; currentVideo
-        // kembali ke yang benar-benar diputar service.
-        val playingUrl = PlayerController.state.value.url
-        if (currentVideo?.url != playingUrl) {
-            currentVideo = playHistory.lastOrNull {
-                it.url == playingUrl
-            }
-            if (currentVideo == null) {
-                queue = emptyList()
-                queueDisplayCount = 0
-            }
-        }
+        // currentVideo/queue belum ditulis sebelum sukses.
         Log.i("STubeExtract", "membuka video dibatalkan user")
     }
 
@@ -2299,6 +2275,8 @@ fun STubeApp() {
     // Cek update TIDAK menunggu Beranda: efek terpisah, paralel,
     // panel muncul walau Beranda error/lambat.
     LaunchedEffect(Unit) {
+        // Jangan berebut CPU/jaringan dengan cold start+feed.
+        delay(8_000)
         checkUpdate(manual = false)
     }
 
@@ -2825,7 +2803,9 @@ fun STubeApp() {
                             )
                     )
                 }
-                if (tab == AppTab.BERANDA && !searchOpen) {
+                if (tab == AppTab.BERANDA && !searchOpen &&
+                    channelTarget == null && playlistItem == null &&
+                    playerState.mode != PlayerMode.EXPANDED) {
                 Box(
                     modifier = Modifier
                         .fillMaxSize()
@@ -2840,7 +2820,7 @@ fun STubeApp() {
                     modifier = Modifier.fillMaxSize()
                 ) {
                 when {
-                    loading -> SkeletonList(loadingElapsedSec)
+                    loading -> SkeletonList()
                     // Error/kosong tetap LazyColumn agar
                     // pull-to-refresh bekerja juga di keadaan ini,
                     // bukan hanya daftar berisi.
@@ -3008,7 +2988,9 @@ fun STubeApp() {
                 }
                 }
                 }
-                if (tab == AppTab.RIWAYAT && !searchOpen) {
+                if (tab == AppTab.RIWAYAT && !searchOpen &&
+                    channelTarget == null && playlistItem == null &&
+                    playerState.mode != PlayerMode.EXPANDED) {
                 Box(
                     modifier = Modifier
                         .fillMaxSize()
@@ -4245,7 +4227,7 @@ fun ChannelAvatar(
         // Avatar asli channel bila extractor memberikannya; inisial
         // berwarna tetap jadi fallback di belakangnya.
         if (avatarUrl != null) {
-            Thumbnail(avatarUrl, Modifier.fillMaxSize())
+            Thumbnail(avatarUrl, Modifier.fillMaxSize(), maxPx = 128)
         }
     }
 }
@@ -4278,7 +4260,16 @@ fun DurationBadge(text: String, modifier: Modifier = Modifier) {
 }
 
 @Composable
-fun SkeletonList(elapsedSec: Long = 0) {
+fun SkeletonList() {
+    var elapsedSec by remember { mutableStateOf(0L) }
+    LaunchedEffect(Unit) {
+        val startedAt = System.currentTimeMillis()
+        while (true) {
+            delay(1_000)
+            elapsedSec =
+                (System.currentTimeMillis() - startedAt) / 1000
+        }
+    }
     val transition = rememberInfiniteTransition(label = "skeleton")
     val alpha by transition.animateFloat(
         initialValue = 0.35f,
@@ -4340,7 +4331,7 @@ fun SkeletonList(elapsedSec: Long = 0) {
 }
 
 @Composable
-fun Thumbnail(url: String?, modifier: Modifier = Modifier) {
+fun Thumbnail(url: String?, modifier: Modifier = Modifier, maxPx: Int = 640) {
     val context = LocalContext.current
     var bitmap by remember(url) {
         mutableStateOf<androidx.compose.ui.graphics.ImageBitmap?>(null)
@@ -4348,7 +4339,7 @@ fun Thumbnail(url: String?, modifier: Modifier = Modifier) {
     LaunchedEffect(url) {
         if (url == null) return@LaunchedEffect
         bitmap = withContext(Dispatchers.IO) {
-            ImageCache.load(context, url)?.asImageBitmap()
+            ImageCache.load(context, url, maxPx)?.asImageBitmap()
         }
     }
     val bmp = bitmap
