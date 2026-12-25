@@ -28,3 +28,10 @@ satu ranker (related + personal lokal + trending cache), chip
 Nyambung/Campuran/Untukmu persisten, daftar tampil pendek
 bersih + reserve autoplay, varian lagu sekarang dijauhi dari
 5 pertama (maks 1), Tidak tertarik tidak pernah muncul lagi.
+
+Pembaruan 2026-12-26 (v0.20.0): arsitektur UI standar skill
+android-compose-builder. MainActivity hanya activity +
+navigasi/render tipis; state+logika di STubeHolder; layar
+terpisah Feed/Search/History/Player/Comments/Channel/
+Playlist/Dialog/Opening/Error; root tidak collect
+PlayerUiState penuh. Fitur existing dipertahankan.

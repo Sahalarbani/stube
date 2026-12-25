@@ -1379,3 +1379,32 @@
   640px, cek update tunda 8 dtk. R8/baseline profile
   TIDAK diaktifkan tanpa bukti HP (risiko extractor).
   Phone-proof BELUM.
+
+- v0.20.0 REFACTOR STRUKTURAL (user 2026-12-26: buat ulang
+  pakai standar skill android-compose-builder + referensi).
+  Skill + 6 referensi dibaca penuh; PRD/STATE diaudit.
+  MainActivity 6.644 -> 1.384 baris per bagian CI hijau:
+  (1) komponen pisah SearchScreen/HistoryScreen/VideoCard/
+  CommentsUi/PlayerScreen/MiniPlayerUi/Components;
+  CI 51851347428 merah slice CommentsUi menyisakan @OptIn
+  yatim, diperbaiki, 51851641371 hijau.
+  (2) root tidak collect PlayerUiState penuh: hanya flow
+  sempit mode/url/ended/playing/liveMode distinct;
+  PlayerLayer collect sendiri; PiP params collect di efek;
+  CI 51852087316 hijau.
+  (3) STubeHolder (AppHolder.kt) state+logika feed/queue/
+  opening/channel/update; saveable tab/fullscreen/channel/
+  playlist tetap root diteruskan MutableState; opening satu
+  aktif (tap lain batalkan lama, loadJob feed dibatalkan);
+  CI merah pola import ganda/Categories private/homeListEpoch/
+  playerMode/SearchHistoryStore.load, diperbaiki semua,
+  51852966286 hijau.
+  (4) HomeLayer (FeedScreen.kt) render feed/search/history/
+  channel/playlist membaca holder langsung; CI merah named
+  argument terprefix holder, diperbaiki, 51853709664 hijau.
+  (5) DialogLayer (Dialogs.kt) pengaturan+update.
+  Fitur/data/signing/update/logo user dipertahankan, tidak
+  ada perubahan perilaku yang disengaja. Target gfxinfo:
+  janky turun dari 69%, median mendekati 16ms, high input
+  latency turun; BELUM terbukti HP, ukur sesudah update.
+  Phone-proof BELUM.
