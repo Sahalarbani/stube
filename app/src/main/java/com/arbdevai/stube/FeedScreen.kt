@@ -375,9 +375,9 @@ fun androidx.compose.foundation.layout.BoxScope.HomeLayer(
                             val fresh = append.filter {
                                 it.url !in shownUrls
                             }
-                            holder.feedReserve = holder.feedReserve.drop(append.size)
+                            feedReserve = holder.feedReserve.drop(append.size)
                             if (fresh.isNotEmpty()) {
-                                holder.videos = holder.videos + fresh
+                                videos = holder.videos + fresh
                                 holder.recordImpressionsOncePerSession(fresh)
                                 Log.i(
                                     "STubeFeed",
@@ -429,10 +429,10 @@ fun androidx.compose.foundation.layout.BoxScope.HomeLayer(
                                     holder.openChannelOf(video)
                                 },
                                 onNotInterested = {
-                                    holder.videos = holder.videos.filter { item ->
+                                    videos = holder.videos.filter { item ->
                                         item.url != video.url
                                     }
-                                    holder.feedReserve = holder.feedReserve.filter {
+                                    feedReserve = holder.feedReserve.filter {
                                         item -> item.url != video.url
                                     }
                                     val queuePos = holder.queue
@@ -440,7 +440,7 @@ fun androidx.compose.foundation.layout.BoxScope.HomeLayer(
                                             item.url == video.url
                                         }
                                     if (queuePos > 0) {
-                                        holder.queue = holder.queue.filterIndexed {
+                                        queue = holder.queue.filterIndexed {
                                                 index, item ->
                                             index == 0 ||
                                                 item.url != video.url
@@ -454,7 +454,7 @@ fun androidx.compose.foundation.layout.BoxScope.HomeLayer(
                                             PlayerController.syncQueue(
                                                 currentUrl = current.url,
                                                 upcoming = holder.queue.drop(1),
-                                                holder.autoplay = holder.autoplay
+                                                autoplay = holder.autoplay
                                             )
                                         }
                                     }
@@ -555,15 +555,15 @@ fun androidx.compose.foundation.layout.BoxScope.HomeLayer(
                 }
                 if (holder.searchOpen) {
                     SearchPage(
-                        holder.query = holder.query,
-                        holder.suggestions = holder.suggestions,
+                        query = holder.query,
+                        suggestions = holder.suggestions,
                         history = holder.searchHistory,
                         onQueryChange = { holder.query = it },
                         onSearch = { holder.submitSearch() },
                         onPick = { holder.submitSearch(it) },
                         onClearQuery = { holder.query = "" },
                         onDeleteHistoryItem = { item ->
-                            holder.searchHistory = holder.searchHistory
+                            searchHistory = holder.searchHistory
                                 .filter { it != item }
                             SearchHistoryStore.save(
                                 holder.context, holder.searchHistory
