@@ -1,9 +1,18 @@
 package com.arbdevai.stube
 
 import android.app.Activity
+import android.app.PendingIntent
+import android.app.PictureInPictureParams
+import android.app.RemoteAction
+import android.content.BroadcastReceiver
 import android.content.Context
 import android.content.Intent
+import android.content.IntentFilter
 import android.content.pm.ActivityInfo
+import android.content.res.Configuration
+import android.graphics.Rect
+import android.graphics.drawable.Icon
+import android.util.Rational
 import android.graphics.BitmapFactory
 import android.media.AudioManager
 import android.os.Bundle
@@ -72,6 +81,7 @@ import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.ModalBottomSheet
 import androidx.compose.material3.pulltorefresh.PullToRefreshBox
 import androidx.compose.material3.rememberModalBottomSheetState
+import androidx.compose.material3.Switch
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.material3.darkColorScheme
@@ -90,10 +100,12 @@ import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.rememberUpdatedState
 import androidx.compose.runtime.setValue
+import androidx.core.content.ContextCompat
 import androidx.core.view.WindowCompat
 import androidx.core.view.WindowInsetsCompat
 import androidx.core.view.WindowInsetsControllerCompat
 import androidx.lifecycle.DefaultLifecycleObserver
+import androidx.lifecycle.Lifecycle
 import androidx.lifecycle.LifecycleOwner
 import androidx.lifecycle.compose.LocalLifecycleOwner
 import androidx.compose.ui.Alignment
@@ -106,6 +118,8 @@ import androidx.compose.ui.graphics.SolidColor
 import androidx.compose.ui.graphics.asImageBitmap
 import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.input.pointer.pointerInput
+import androidx.compose.ui.layout.boundsInWindow
+import androidx.compose.ui.layout.onGloballyPositioned
 import androidx.compose.ui.layout.onSizeChanged
 import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.focus.FocusRequester
@@ -180,6 +194,142 @@ private fun applyImmersive(activity: Activity, immersive: Boolean) {
 }
 
 class MainActivity : ComponentActivity() {
+
+    // PiP sungguhan (v0.17.0): toggle Pengaturan DEFAULT
+    // NONAKTIF (keputusan user), persist stube_player.pip_enabled.
+    // pipActive dibaca Compose: UI PiP hanya permukaan video.
+    val pipActive = mutableStateOf(false)
+    private var pipEligible = false
+    private var pipPlaying = false
+    private var pipHasNext = false
+    private var pipVideoWidth = 0
+    private var pipVideoHeight = 0
+    // Rect permukaan video di jendela (sourceRectHint):
+    // transisi PiP mulus dari posisi video asli.
+    var pipSourceRect: Rect? = null
+
+    private val pipActionReceiver = object : BroadcastReceiver() {
+        override fun onReceive(context: Context, intent: Intent) {
+            when (intent.action) {
+                ACTION_PIP_PLAY_PAUSE ->
+                    PlayerController.togglePlayPause()
+                ACTION_PIP_NEXT -> PlayerController.next()
+            }
+            Log.i("STubePip", "aksi PiP: ${intent.action}")
+        }
+    }
+
+    private fun pipRemoteAction(
+        iconRes: Int,
+        title: String,
+        action: String,
+        requestCode: Int
+    ): RemoteAction {
+        val intent = Intent(action).setPackage(packageName)
+        val pending = PendingIntent.getBroadcast(
+            this, requestCode, intent,
+            PendingIntent.FLAG_UPDATE_CURRENT or
+                PendingIntent.FLAG_IMMUTABLE
+        )
+        return RemoteAction(
+            Icon.createWithResource(this, iconRes),
+            title, title, pending
+        )
+    }
+
+    private fun buildPipParams(): PictureInPictureParams {
+        val (w, h) = PipPolicy.aspectRatio(
+            pipVideoWidth, pipVideoHeight
+        )
+        val builder = PictureInPictureParams.Builder()
+            .setAspectRatio(Rational(w, h))
+            .setActions(
+                listOf(
+                    pipRemoteAction(
+                        if (pipPlaying) R.drawable.ic_pause
+                        else R.drawable.ic_play,
+                        if (pipPlaying) "Jeda" else "Putar",
+                        ACTION_PIP_PLAY_PAUSE, 1
+                    ),
+                    pipRemoteAction(
+                        R.drawable.ic_skip_next,
+                        "Berikutnya", ACTION_PIP_NEXT, 2
+                    ).apply { isEnabled = pipHasNext }
+                )
+            )
+        pipSourceRect?.let { builder.setSourceRectHint(it) }
+        if (android.os.Build.VERSION.SDK_INT >= 31) {
+            // Android 12+: sistem yang memasukkan PiP saat
+            // user keluar, hanya bila layak (toggle nyala +
+            // video main). Toggle mati = tidak pernah.
+            builder.setAutoEnterEnabled(pipEligible)
+            builder.setSeamlessResizeEnabled(true)
+        }
+        return builder.build()
+    }
+
+    /**
+     * Dipanggil Compose tiap keadaan relevan berubah agar
+     * params selalu mutakhir saat user keluar aplikasi.
+     */
+    fun refreshPipParams(
+        eligible: Boolean,
+        playing: Boolean,
+        hasNext: Boolean,
+        videoWidth: Int,
+        videoHeight: Int
+    ) {
+        pipEligible = eligible
+        pipPlaying = playing
+        pipHasNext = hasNext
+        pipVideoWidth = videoWidth
+        pipVideoHeight = videoHeight
+        try {
+            setPictureInPictureParams(buildPipParams())
+        } catch (e: Exception) {
+            Log.w("STubePip", "params gagal: ${e.message}")
+        }
+    }
+
+    override fun onUserLeaveHint() {
+        super.onUserLeaveHint()
+        // Android 10-11 (API 29-30): tidak ada auto-enter,
+        // masuk PiP manual saat user meninggalkan aplikasi.
+        if (android.os.Build.VERSION.SDK_INT < 31 &&
+            pipEligible && !isInPictureInPictureMode
+        ) {
+            try {
+                enterPictureInPictureMode(buildPipParams())
+                Log.i("STubePip", "masuk PiP onUserLeaveHint")
+            } catch (e: Exception) {
+                Log.w("STubePip", "masuk PiP gagal: ${e.message}")
+            }
+        }
+    }
+
+    override fun onPictureInPictureModeChanged(
+        isInPictureInPictureMode: Boolean,
+        newConfig: Configuration
+    ) {
+        super.onPictureInPictureModeChanged(
+            isInPictureInPictureMode, newConfig
+        )
+        pipActive.value = isInPictureInPictureMode
+        Log.i(
+            "STubePip",
+            "mode PiP=$isInPictureInPictureMode " +
+                "lifecycle=${lifecycle.currentState}"
+        )
+        if (!isInPictureInPictureMode &&
+            lifecycle.currentState == Lifecycle.State.CREATED
+        ) {
+            // User menutup PiP (bukan memperbesar kembali):
+            // stop jujur, bukan musik hantu tanpa jendela.
+            Log.i("STubePip", "PiP ditutup user, stop")
+            PlayerController.stop(this)
+        }
+    }
+
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
         // Edge-to-edge: konten menggambar di bawah status/nav
@@ -216,6 +366,14 @@ class MainActivity : ComponentActivity() {
         // UI terhubung ke PlaybackService sebagai MediaController;
         // player + sesi dimiliki service (foreground saat memutar).
         PlayerController.connect(this)
+        ContextCompat.registerReceiver(
+            this, pipActionReceiver,
+            IntentFilter().apply {
+                addAction(ACTION_PIP_PLAY_PAUSE)
+                addAction(ACTION_PIP_NEXT)
+            },
+            ContextCompat.RECEIVER_NOT_EXPORTED
+        )
         setContent {
             MaterialTheme(
                 colorScheme = darkColorScheme(
@@ -279,7 +437,19 @@ class MainActivity : ComponentActivity() {
         PlayerController.setNotificationPermissionDenied(denied)
     }
 
+    companion object {
+        const val ACTION_PIP_PLAY_PAUSE =
+            "com.arbdevai.stube.action.PIP_PLAY_PAUSE"
+        const val ACTION_PIP_NEXT =
+            "com.arbdevai.stube.action.PIP_NEXT"
+    }
+
     override fun onDestroy() {
+        try {
+            unregisterReceiver(pipActionReceiver)
+        } catch (e: Exception) {
+            Log.w("STubePip", "unregister gagal: ${e.message}")
+        }
         // Lepas MediaController saja; PlaybackService yang sedang
         // memutar tetap foreground dan jalan di latar belakang.
         PlayerController.disconnect()
@@ -444,6 +614,18 @@ fun STubeApp() {
     // Dialog Pengaturan dari ikon gear kecil di Profil (koreksi
     // HP 17:17: kartu teks besar Pengaturan ditolak user).
     var settingsOpen by remember { mutableStateOf(false) }
+    // PiP toggle Pengaturan, DEFAULT NONAKTIF (user
+    // 2026-12-25), persist. Mati = keluar aplikasi hanya
+    // background audio, tidak pernah auto-PiP.
+    var pipEnabled by remember {
+        mutableStateOf(
+            context.getSharedPreferences(
+                "stube_player", Context.MODE_PRIVATE
+            ).getBoolean("pip_enabled", false)
+        )
+    }
+    val pipActive = (context as? MainActivity)
+        ?.pipActive?.value ?: false
     var suggestions by remember { mutableStateOf<List<String>>(emptyList()) }
     var searchHistory by remember {
         mutableStateOf(SearchHistoryStore.load(context))
@@ -2143,12 +2325,16 @@ fun STubeApp() {
     // wajib memulihkan orientasi juga (konfirmasi roxmax):
     // state true dengan orientasi portrait = layout salah
     // sampai user menekan back.
-    LaunchedEffect(fullscreen) {
+    LaunchedEffect(fullscreen, pipActive) {
+        // Di PiP orientasi dilepas (jendela PiP yang mengatur);
+        // keluar PiP memulihkan fullscreen/portrait semula.
         (context as? Activity)?.requestedOrientation =
-            if (fullscreen) {
-                ActivityInfo.SCREEN_ORIENTATION_SENSOR_LANDSCAPE
-            } else {
-                ActivityInfo.SCREEN_ORIENTATION_PORTRAIT
+            when {
+                pipActive ->
+                    ActivityInfo.SCREEN_ORIENTATION_UNSPECIFIED
+                fullscreen ->
+                    ActivityInfo.SCREEN_ORIENTATION_SENSOR_LANDSCAPE
+                else -> ActivityInfo.SCREEN_ORIENTATION_PORTRAIT
             }
     }
 
@@ -2158,7 +2344,31 @@ fun STubeApp() {
     // semuanya mengembalikan status+nav bar lewat satu
     // boolean ini. Dialog komponen (update/pengaturan/
     // kualitas) tidak boleh tampil di layar tanpa bar.
-    val immersive = fullscreen &&
+    // Params PiP selalu mutakhir (auto-enter API31+ membaca
+    // params terakhir saat user keluar; API29-30 memakai
+    // eligible yang sama di onUserLeaveHint).
+    LaunchedEffect(
+        pipEnabled, playerState.mode, playerState.playWhenReady,
+        playerState.isPlaying, playerState.ended,
+        playerState.hasNext, playerState.videoWidth,
+        playerState.videoHeight, playerState.url
+    ) {
+        (context as? MainActivity)?.refreshPipParams(
+            eligible = PipPolicy.shouldAutoPip(
+                pipEnabled = pipEnabled,
+                playerExpanded =
+                    playerState.mode == PlayerMode.EXPANDED,
+                playWhenReady = playerState.playWhenReady,
+                ended = playerState.ended,
+                hasVideo = playerState.url.isNotBlank()
+            ),
+            playing = playerState.isPlaying,
+            hasNext = playerState.hasNext,
+            videoWidth = playerState.videoWidth,
+            videoHeight = playerState.videoHeight
+        )
+    }
+    val immersive = !pipActive && fullscreen &&
         playerState.mode == PlayerMode.EXPANDED &&
         !playerSettingsOpen && !commentsOpen &&
         !settingsOpen && update == null &&
@@ -2260,6 +2470,20 @@ fun STubeApp() {
         }
     }
 
+    // UI PiP: hanya permukaan video, tanpa navbar/kontrol/
+    // daftar (cabang render, BUKAN early return: hook sesudah
+    // titik ini harus tetap jalan agar urutan komposisi tidak
+    // berubah saat masuk/keluar PiP). Keluar PiP memperbesar
+    // = UI expanded kembali; tutup PiP = stop (MainActivity).
+    if (pipActive) {
+        Box(
+            modifier = Modifier
+                .fillMaxSize()
+                .background(Color.Black)
+        ) {
+            PlayerSurface(Modifier.fillMaxSize())
+        }
+    } else {
     Box(modifier = Modifier.fillMaxSize()) {
         Column(
             modifier = Modifier
@@ -2992,6 +3216,8 @@ fun STubeApp() {
         )
     }
 }
+    }
+
     // Error membuka video dari feed WebView harus tetap terlihat;
     // daftar native sedang tertutup layar Saran.
     if (tab != AppTab.BERANDA && error != null) {
@@ -3005,12 +3231,70 @@ fun STubeApp() {
         )
     }
 
-    if (settingsOpen) {
+    if (settingsOpen && !pipActive) {
         AlertDialog(
             onDismissRequest = { settingsOpen = false },
             title = { Text("Pengaturan") },
             text = {
-                Text("STube ${BuildConfig.VERSION_NAME}")
+                Column {
+                    Text("STube ${BuildConfig.VERSION_NAME}")
+                    Spacer(Modifier.height(Tokens.SpaceMd))
+                    Row(
+                        verticalAlignment = Alignment.CenterVertically
+                    ) {
+                        Column(Modifier.weight(1f)) {
+                            Text("Picture-in-Picture")
+                            Text(
+                                "Video melayang saat keluar " +
+                                    "aplikasi. Mati = hanya " +
+                                    "suara latar.",
+                                fontSize = Tokens.TextCaption,
+                                color = Tokens.TextSecondary
+                            )
+                        }
+                        Switch(
+                            checked = pipEnabled,
+                            onCheckedChange = { enabled ->
+                                pipEnabled = enabled
+                                context.getSharedPreferences(
+                                    "stube_player",
+                                    Context.MODE_PRIVATE
+                                ).edit()
+                                    .putBoolean(
+                                        "pip_enabled", enabled
+                                    ).apply()
+                                Log.i(
+                                    "STubePip",
+                                    "toggle PiP=$enabled"
+                                )
+                            }
+                        )
+                    }
+                    Spacer(Modifier.height(Tokens.SpaceSm))
+                    Row(
+                        verticalAlignment = Alignment.CenterVertically
+                    ) {
+                        Column(Modifier.weight(1f)) {
+                            Text("Mode live / background musik")
+                            Text(
+                                "Musik tetap jalan berdampingan " +
+                                    "aplikasi lain (mis. live " +
+                                    "TikTok), tidak di-pause dan " +
+                                    "tidak merebut mic.",
+                                fontSize = Tokens.TextCaption,
+                                color = Tokens.TextSecondary
+                            )
+                        }
+                        Switch(
+                            checked = playerState.liveMode,
+                            onCheckedChange = { enabled ->
+                                PlayerController.setLiveMode(
+                                    context, enabled
+                                )
+                            }
+                        )
+                    }
+                }
             },
             confirmButton = {
                 TextButton(
@@ -4295,6 +4579,16 @@ private fun CommentsSheet(
                 .align(Alignment.BottomCenter)
                 .fillMaxWidth()
                 .fillMaxHeight(0.82f)
+                .onGloballyPositioned { coordinates ->
+                    val bounds = coordinates.boundsInWindow()
+                    (context as? MainActivity)?.pipSourceRect =
+                        Rect(
+                            bounds.left.toInt(),
+                            bounds.top.toInt(),
+                            bounds.right.toInt(),
+                            bounds.bottom.toInt()
+                        )
+                }
                 .graphicsLayer {
                     translationY = dragDownPx.coerceAtLeast(0f)
                 }
@@ -4803,6 +5097,16 @@ fun ExpandedPlayer(
                             .background(Color.Black)
                     }
                 )
+                .onGloballyPositioned { coordinates ->
+                    val bounds = coordinates.boundsInWindow()
+                    (context as? MainActivity)?.pipSourceRect =
+                        Rect(
+                            bounds.left.toInt(),
+                            bounds.top.toInt(),
+                            bounds.right.toInt(),
+                            bounds.bottom.toInt()
+                        )
+                }
                 .graphicsLayer {
                     translationY = dragDownPx.coerceAtLeast(0f)
                     alpha = 1f - (dragDownPx / 600f).coerceIn(0f, 0.4f)
@@ -5509,6 +5813,19 @@ fun ExpandedPlayer(
                                         "Autoplay mati"
                                     }
                                 ) { onToggleAutoplay() }
+                            }
+                            item {
+                                ActionPill(
+                                    label = if (state.liveMode) {
+                                        "Mode live nyala"
+                                    } else {
+                                        "Mode live mati"
+                                    }
+                                ) {
+                                    PlayerController.setLiveMode(
+                                        context, !state.liveMode
+                                    )
+                                }
                             }
                         }
                         if (state.notificationPermissionDenied) {

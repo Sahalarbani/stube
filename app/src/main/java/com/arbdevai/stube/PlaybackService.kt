@@ -146,6 +146,10 @@ private class STubeMediaSourceFactory(
  */
 class PlaybackService : MediaSessionService() {
     private var exo: ExoPlayer? = null
+    // Mode live/background musik (persist stube_player):
+    // handleAudioFocus mati, STube tidak di-pause aplikasi
+    // lain dan tidak merebut fokus/mic (TikTok live).
+    private var liveMode = false
     private var session: MediaSession? = null
     private val queue = PlaybackQueue()
     private val scope = CoroutineScope(
@@ -531,6 +535,9 @@ class PlaybackService : MediaSessionService() {
     private val syncQueueCommand = SessionCommand(
         MediaItems.ACTION_SYNC_QUEUE, Bundle.EMPTY
     )
+    private val setLiveModeCommand = SessionCommand(
+        MediaItems.ACTION_SET_LIVE_MODE, Bundle.EMPTY
+    )
 
     /**
      * Player yang dilihat sesi/controller: ExoPlayer satu item
@@ -673,9 +680,45 @@ class PlaybackService : MediaSessionService() {
             }
     }
 
+    private fun mediaAudioAttributes(): AudioAttributes =
+        AudioAttributes.Builder()
+            .setUsage(C.USAGE_MEDIA)
+            .setContentType(C.AUDIO_CONTENT_TYPE_MUSIC)
+            .build()
+
+    /**
+     * Terapkan mode live ke ExoPlayer yang hidup. Mengganti
+     * audio attributes saat memutar bisa celah audio sesaat
+     * (audio track dibuat ulang, perilaku Media3) — hanya
+     * saat toggle diganti user, bukan tiap transisi.
+     * Becoming-noisy tetap nyala di kedua mode: headset
+     * dicabut = pause demi keamanan telinga, bukan urusan
+     * aplikasi lain/mic.
+     */
+    private fun applyLiveMode(enabled: Boolean) {
+        liveMode = enabled
+        val player = exo ?: return
+        player.setAudioAttributes(
+            mediaAudioAttributes(),
+            PipPolicy.handleAudioFocus(enabled)
+        )
+        if (enabled && player.volume < 1f) {
+            // Sisa duck dari mode normal tidak boleh nyangkut.
+            player.volume = 1f
+        }
+        Log.i(
+            "STubePlayback",
+            "mode live=$enabled handleAudioFocus=" +
+                PipPolicy.handleAudioFocus(enabled)
+        )
+    }
+
     override fun onCreate() {
         super.onCreate()
         LocalDb.init(this)
+        liveMode = getSharedPreferences(
+            "stube_player", MODE_PRIVATE
+        ).getBoolean("live_mode", false)
         val httpFactory = DefaultHttpDataSource.Factory()
             // Timeout longgar jaringan packet-loss user; default
             // 8 dtk terlalu cepat menyerah di latar belakang.
@@ -697,15 +740,15 @@ class PlaybackService : MediaSessionService() {
             // memutar (izin WAKE_LOCK di manifest). Tanpa ini
             // stream macet saat latar belakang/layar mati.
             .setWakeMode(C.WAKE_MODE_NETWORK)
-            // Audio focus ditangani ExoPlayer: aplikasi lain
-            // mengambil fokus = duck/pause, fokus kembali =
-            // resume sopan hanya bila sebelumnya memutar.
+            // Audio focus: mode normal ditangani ExoPlayer
+            // (duck transient-can-duck, pause transient/
+            // permanen, resume hanya sesudah transient).
+            // Mode live: handleAudioFocus=false — aplikasi
+            // lain/mic tidak mem-pause STube permanen dan
+            // STube tidak merebut fokus (PipPolicy).
             .setAudioAttributes(
-                AudioAttributes.Builder()
-                    .setUsage(C.USAGE_MEDIA)
-                    .setContentType(C.AUDIO_CONTENT_TYPE_MUSIC)
-                    .build(),
-                true
+                mediaAudioAttributes(),
+                PipPolicy.handleAudioFocus(liveMode)
             )
             .setLoadControl(
                 DefaultLoadControl.Builder()
@@ -1418,6 +1461,7 @@ class PlaybackService : MediaSessionService() {
                         MediaSession.ConnectionResult
                             .DEFAULT_SESSION_COMMANDS.buildUpon()
                             .add(syncQueueCommand)
+                            .add(setLiveModeCommand)
                             .build()
                     )
                 }
@@ -1430,6 +1474,19 @@ class PlaybackService : MediaSessionService() {
                 customCommand: SessionCommand,
                 args: Bundle
             ): ListenableFuture<SessionResult> {
+                if (customCommand.customAction ==
+                    MediaItems.ACTION_SET_LIVE_MODE &&
+                    controller.packageName == packageName
+                ) {
+                    applyLiveMode(
+                        args.getBoolean(
+                            MediaItems.EXTRA_LIVE_MODE, false
+                        )
+                    )
+                    return Futures.immediateFuture(
+                        SessionResult(SessionResult.RESULT_SUCCESS)
+                    )
+                }
                 if (customCommand.customAction ==
                     MediaItems.ACTION_SYNC_QUEUE &&
                     controller.packageName == packageName
