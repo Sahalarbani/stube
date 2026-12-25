@@ -1291,3 +1291,17 @@
   BackHandler utama khusus overlay ini. Phone-proof
   BELUM: kartun gagal, Tutup/Putar lewat web/back/scrim
   merespons, miniplayer tidak kena sentuh di baliknya.
+
+- v0.18.2 UPDATE PARALEL (keluhan user speed in-app update
+  kadang lemot kadang kencang; audit: satu koneksi TCP ke
+  GitHub Releases, batal/gagal menghapus .part). Sekarang
+  probe Range 1 byte: 206 = 4 potongan paralel resume per
+  potongan (meta versi+ukuran+URL, batal/gagal potongan
+  disimpan, lanjut dari byte tersimpan), 200 = Range tidak
+  didukung, badan probe jadi unduhan tunggal. Panel
+  menampilkan speed MB/dtk-KB/dtk (EMA). Verifikasi ukuran
+  + SHA-256 digest asset GitHub bila ada (download dan
+  verify), hash tidak cocok = file dibuang pesan jujur.
+  DownloadChunks.plan + digest ter-unit-test. Phone-proof
+  BELUM: update dari v0.18.1 speed tampil, batal lalu
+  lanjut resume, speed dibanding sebelumnya.

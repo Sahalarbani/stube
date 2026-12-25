@@ -504,6 +504,16 @@ private object SearchHistoryStore {
     }
 }
 
+fun formatSpeed(bytesPerSec: Long): String =
+    if (bytesPerSec >= 1024 * 1024) {
+        String.format(
+            java.util.Locale.US, "%.1f MB/dtk",
+            bytesPerSec / 1048576.0
+        )
+    } else {
+        "${bytesPerSec / 1024} KB/dtk"
+    }
+
 private data class Category(
     val label: String,
     val query: String?,
@@ -2205,8 +2215,11 @@ fun STubeApp() {
             try {
                 if (file == null) {
                     update = UpdateUiState.Downloading(info, 0L, info.sizeBytes)
-                    file = Updater.download(context, info) { downloaded, total ->
-                        update = UpdateUiState.Downloading(info, downloaded, total)
+                    file = Updater.download(context, info) {
+                            downloaded, total, speed ->
+                        update = UpdateUiState.Downloading(
+                            info, downloaded, total, speed
+                        )
                     }
                 }
                 update = UpdateUiState.Verifying(info, file)
@@ -3755,7 +3768,12 @@ fun STubeApp() {
                             Text(
                                 "Mengunduh update... $percent% " +
                                     "(${formatMb(state.downloadedBytes)} dari " +
-                                    "${formatMb(state.totalBytes)})"
+                                    "${formatMb(state.totalBytes)})" +
+                                    if (state.bytesPerSec > 0) {
+                                        " • " + formatSpeed(
+                                            state.bytesPerSec
+                                        )
+                                    } else ""
                             )
                             Spacer(modifier = Modifier.height(Tokens.SpaceMd))
                             LinearProgressIndicator(
