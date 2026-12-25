@@ -1154,3 +1154,44 @@
   16c5e58 CI dispatch 51752988133 HIJAU (guard +
   unit test termasuk PlayerGesturesTest + build
   signed APK). Rilis main v0.16.0.
+
+- v0.17.0 MODE LIVE TIKTOK + PiP (user 2026-12-25: sering
+  live TikTok, STube background musik; koreksi PiP bisa
+  off/on di Pengaturan DEFAULT NONAKTIF). Audit audio focus:
+  lama setAudioAttributes(USAGE_MEDIA/MUSIC, handle=true) =
+  duck transient-can-duck, pause transient/permanen, resume
+  hanya transient; becoming-noisy nyala; WAKE_MODE_NETWORK;
+  foreground MediaSessionService. Sekarang toggle "Mode
+  live / background musik" (Pengaturan + pill player,
+  persist live_mode, default mati): nyala =
+  handleAudioFocus=false di service (custom command
+  SET_LIVE_MODE package sendiri + pref dibaca service saat
+  dibuat), aplikasi lain/mic tidak mem-pause permanen,
+  STube tidak merebut fokus/mic, sisa duck dipulihkan
+  volume 1. Becoming-noisy tetap nyala (headset cabut =
+  pause). PiP sungguhan: toggle Pengaturan pip_enabled
+  default MATI persist, mati = tidak pernah auto-PiP
+  (background audio tetap). Nyala + player expanded +
+  playWhenReady + belum ended: API31+ setAutoEnterEnabled,
+  API29-30 onUserLeaveHint enterPictureInPictureMode;
+  aspect ratio video asli dijepit 0,418-2,39 (PipPolicy
+  murni + test), sourceRectHint rect permukaan video,
+  RemoteAction play/pause + next (enabled ikut antrean),
+  UI PiP hanya PlayerSurface (cabang render, bukan early
+  return demi hook order), keluar PiP restore expanded/
+  fullscreen/orientasi, tutup PiP (lifecycle CREATED) =
+  stop jujur. Immersive lepas di PiP. Android 10-16:
+  minSdk 29 targetSdk 36, PiP API26+; terbukti fisik baru
+  Android 14 HP user. roxmax dicabut permanen, tanpa review.
+  Phone-proof BELUM: PiP off default tidak melayang, on =
+  home melayang + kontrol + tutup stop + expand restore,
+  mode live berdampingan TikTok tidak pause/rebut mic,
+  background/screen-off/panel tidak regresi.
+  CI branch 51799256018 merah: onGloballyPositioned
+  sourceRect nyangkut di sheet komentar (replace pola
+  graphicsLayer pertama), context di sana bukan Context;
+  dipindah ke kotak video ExpandedPlayer (graphicsLayer
+  dragDown+alpha). Pola: edit generik wajib jangkar unik.
+  Branch review/v0.17.0-live-pip commit dda86a1 CI
+  dispatch 51799527349 HIJAU (guard + unit test termasuk
+  PipPolicyTest + build signed APK). Rilis main v0.17.0.

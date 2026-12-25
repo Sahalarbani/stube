@@ -62,7 +62,16 @@ data class PlayerUiState(
     // actualQualityHeight = yang benar-benar diputar
     // (label pill), bisa di bawah manual maksimum.
     val isDash: Boolean = false,
-    val actualQualityHeight: Int = 0
+    val actualQualityHeight: Int = 0,
+    // Mode live/background musik: handleAudioFocus mati di
+    // service, berdampingan TikTok live tanpa di-pause dan
+    // tanpa merebut fokus/mic. Persist stube_player.
+    val liveMode: Boolean = false,
+    // Niat putar (buffering pun true): kelayakan auto-PiP.
+    val playWhenReady: Boolean = false,
+    // Ukuran video asli untuk rasio aspek PiP (0 = belum tahu).
+    val videoWidth: Int = 0,
+    val videoHeight: Int = 0
 )
 
 /**
@@ -168,6 +177,26 @@ object PlayerController {
     private val playerListener = object : Player.Listener {
         override fun onIsPlayingChanged(isPlaying: Boolean) {
             _state.value = _state.value.copy(isPlaying = isPlaying)
+        }
+
+        override fun onPlayWhenReadyChanged(
+            playWhenReady: Boolean,
+            reason: Int
+        ) {
+            _state.value = _state.value.copy(
+                playWhenReady = playWhenReady
+            )
+        }
+
+        override fun onVideoSizeChanged(
+            videoSize: androidx.media3.common.VideoSize
+        ) {
+            if (videoSize.width > 0 && videoSize.height > 0) {
+                _state.value = _state.value.copy(
+                    videoWidth = videoSize.width,
+                    videoHeight = videoSize.height
+                )
+            }
         }
 
         override fun onPlaybackStateChanged(playbackState: Int) {
@@ -327,14 +356,24 @@ object PlayerController {
         _state.value = PlayerUiState(
             playbackSpeed = _state.value.playbackSpeed,
             notificationPermissionDenied =
-                _state.value.notificationPermissionDenied
+                _state.value.notificationPermissionDenied,
+            liveMode = _state.value.liveMode
         )
     }
 
     /** Hubungkan MediaController ke PlaybackService (idempotent). */
     fun connect(context: Context) {
-        if (controller != null || controllerFuture != null) return
         val app = context.applicationContext
+        // Mode live persist dibaca tiap connect: service yang
+        // baru dibuat membaca pref yang sama, toggle yang
+        // diganti saat controller lepas tetap terkirim.
+        val live = app.getSharedPreferences(
+            "stube_player", Context.MODE_PRIVATE
+        ).getBoolean("live_mode", false)
+        if (_state.value.liveMode != live) {
+            _state.value = _state.value.copy(liveMode = live)
+        }
+        if (controller != null || controllerFuture != null) return
         appContext = app
         expectedDisconnect = false
         val token = SessionToken(
@@ -381,6 +420,7 @@ object PlayerController {
                         connected.mediaItemCount
                 )
                 applySessionExtras(connected.sessionExtras)
+                sendLiveMode(connected, _state.value.liveMode)
                 resyncFromController(connected)
                 flushIntent(connected)
             } catch (e: Exception) {
@@ -563,7 +603,11 @@ object PlayerController {
             hasNext = _state.value.hasNext,
             hasPrevious = _state.value.hasPrevious,
             notificationPermissionDenied =
-                _state.value.notificationPermissionDenied
+                _state.value.notificationPermissionDenied,
+            liveMode = _state.value.liveMode,
+            playWhenReady = connected.playWhenReady,
+            videoWidth = connected.videoSize.width,
+            videoHeight = connected.videoSize.height
         )
         Log.i("STubePlayback", "resync sesi aktif ke miniplayer")
     }
@@ -618,6 +662,8 @@ object PlayerController {
             url = video.url,
             viewCount = video.viewCount,
             isLive = video.isLive,
+            liveMode = _state.value.liveMode,
+            playWhenReady = true,
             uploaderAvatar = video.uploaderAvatar,
             uploaderUrl = video.uploaderUrl,
             description = video.description,
@@ -945,6 +991,54 @@ object PlayerController {
             isLive = _state.value.isLive ||
                 connected.isCurrentMediaItemLive
         )
+    }
+
+    /**
+     * Toggle mode live/background musik. Persist + kirim ke
+     * service (custom command, hanya package sendiri);
+     * controller belum terhubung = connect, nilai terkirim
+     * saat terhubung dari pref/state.
+     */
+    fun setLiveMode(context: Context, enabled: Boolean) {
+        context.getSharedPreferences(
+            "stube_player", Context.MODE_PRIVATE
+        ).edit().putBoolean("live_mode", enabled).apply()
+        _state.value = _state.value.copy(liveMode = enabled)
+        val connected = controller
+        if (connected != null) {
+            sendLiveMode(connected, enabled)
+        } else {
+            connect(context)
+        }
+        Log.i("STubePlayback", "toggle mode live=$enabled")
+    }
+
+    private fun sendLiveMode(
+        connected: MediaController,
+        enabled: Boolean
+    ) {
+        val future = connected.sendCustomCommand(
+            SessionCommand(
+                MediaItems.ACTION_SET_LIVE_MODE, Bundle.EMPTY
+            ),
+            Bundle().apply {
+                putBoolean(MediaItems.EXTRA_LIVE_MODE, enabled)
+            }
+        )
+        future.addListener({
+            val ok = try {
+                future.get().resultCode ==
+                    SessionResult.RESULT_SUCCESS
+            } catch (e: Exception) {
+                false
+            }
+            Log.i(
+                "STubePlayback",
+                "mode live terkirim=$ok nilai=$enabled"
+            )
+        }, ContextCompat.getMainExecutor(
+            appContext ?: return
+        ))
     }
 
     /**

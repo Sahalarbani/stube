@@ -61,13 +61,26 @@ object MediaItems {
     const val EXTRA_SESSION_ID = "stube_session_id"
 
     /**
-     * SATU-SATUNYA custom command sesi. Bukan duplikasi perintah
+     * Custom command sesi. Bukan duplikasi perintah
      * standar: tidak ada perintah Player standar untuk menyerahkan
      * antrean berisi halaman yang BELUM ter-resolve jadi stream
      * (setMediaItems menganggap item siap putar). Next/prev/stop/
      * play/pause/retry semuanya perintah standar Player.
      */
     const val ACTION_SYNC_QUEUE = "com.arbdevai.stube.action.SYNC_QUEUE"
+
+    /**
+     * Custom command kedua, juga bukan duplikasi standar:
+     * tidak ada perintah Player standar yang sampai ke
+     * ExoPlayer service untuk mengganti handleAudioFocus
+     * (COMMAND_SET_AUDIO_ATTRIBUTES tidak diekspos sesi ke
+     * controller untuk ini). Mode live = handleAudioFocus
+     * mati agar TikTok live/mic tidak mem-pause STube dan
+     * STube tidak merebut fokus. Hanya package sendiri.
+     */
+    const val ACTION_SET_LIVE_MODE =
+        "com.arbdevai.stube.action.SET_LIVE_MODE"
+    const val EXTRA_LIVE_MODE = "stube_live_mode"
 
     fun buildMediaItem(
         video: ResolvedVideo,
