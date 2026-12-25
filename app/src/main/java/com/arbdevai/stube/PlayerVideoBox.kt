@@ -524,3 +524,4 @@ Box(
     PlayerOverlay(holder, state, fullscreen, fraction, shownPositionMs, hasNext, hasPrevious, onNext, onPrevious, onMinimize, onToggleFullscreen, onShowSettings)
     }
 }
+}
