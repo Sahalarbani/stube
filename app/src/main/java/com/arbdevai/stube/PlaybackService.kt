@@ -543,6 +543,29 @@ class PlaybackService : MediaSessionService() {
 
 
 
+    override fun onGetSession(
+        controllerInfo: MediaSession.ControllerInfo
+    ): MediaSession? = session
+
+        override fun onTaskRemoved(rootIntent: Intent?) {
+        val player = exo
+        val stop = player == null || PlaybackPolicy
+            .shouldStopOnTaskRemoved(
+                player.playWhenReady, player.mediaItemCount
+            )
+        Log.i(
+            "STubePlayback",
+            "task removed stop=$stop " +
+                "playWhenReady=${player?.playWhenReady}"
+        )
+        if (stop) {
+            stopPlayback()
+            stopSelf()
+        } else {
+            super.onTaskRemoved(rootIntent)
+        }
+    }
+
     override fun onDestroy() {
         Log.i("STubePlayback", "service hancur")
         cancelRetry()

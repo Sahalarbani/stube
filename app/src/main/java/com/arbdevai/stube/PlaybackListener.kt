@@ -298,7 +298,7 @@ internal fun PlaybackService.playerListener(player: ExoPlayer): Player.Listener 
                 // item, dicatat saat STATE_READY. Ganti
                 // kualitas URL sama tidak mencatat ulang.
                 val extras = mediaItem.mediaMetadata.extras
-                pendingRecord = PendingRecord(
+                pendingRecord = PlaybackService.PendingRecord(
                     video = ResolvedVideo(
                         url = entry.url,
                         title = entry.title,

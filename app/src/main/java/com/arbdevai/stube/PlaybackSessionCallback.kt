@@ -179,25 +179,3 @@ internal fun PlaybackService.mediaButtons(): List<CommandButton> = listOf(
 
 
 
-internal fun PlaybackService.onGetSession(
-    controllerInfo: MediaSession.ControllerInfo
-): MediaSession? = session
-
-internal fun PlaybackService.onTaskRemoved(rootIntent: Intent?) {
-    val player = exo
-    val stop = player == null || PlaybackPolicy
-        .shouldStopOnTaskRemoved(
-            player.playWhenReady, player.mediaItemCount
-        )
-    Log.i(
-        "STubePlayback",
-        "task removed stop=$stop " +
-            "playWhenReady=${player?.playWhenReady}"
-    )
-    if (stop) {
-        stopPlayback()
-        stopSelf()
-    } else {
-        super.onTaskRemoved(rootIntent)
-    }
-}

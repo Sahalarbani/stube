@@ -47,14 +47,14 @@ import java.io.ByteArrayInputStream
 
 internal fun PlaybackService.loadSessionCap() {
     val prefs = getSharedPreferences(
-        "stube_player", MODE_PRIVATE
+        "stube_player", Context.MODE_PRIVATE
     )
     autoCapHeight = prefs.getInt("auto_session_cap", 0)
     autoCapAtMs = prefs.getLong("auto_session_cap_at", 0L)
 }
 
 internal fun PlaybackService.saveSessionCap() {
-    getSharedPreferences("stube_player", MODE_PRIVATE)
+    getSharedPreferences("stube_player", Context.MODE_PRIVATE)
         .edit()
         .putInt("auto_session_cap", autoCapHeight)
         .putLong("auto_session_cap_at", autoCapAtMs)
@@ -314,7 +314,7 @@ internal fun PlaybackService.applyTrackCap(
 
 internal fun PlaybackService.refreshQualityPref() {
     val prefs = getSharedPreferences(
-        "stube_player", MODE_PRIVATE
+        "stube_player", Context.MODE_PRIVATE
     )
     preferredQualityHeight =
         if (prefs.getBoolean("quality_auto", true)) {

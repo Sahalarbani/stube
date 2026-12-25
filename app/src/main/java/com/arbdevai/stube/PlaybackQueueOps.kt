@@ -205,7 +205,7 @@ internal fun PlaybackService.resolveAndPlay(
             // Resume hanya jalur eksplisit user dari Riwayat
             // lewat UI open(). Pencatatan putaran menunggu
             // STATE_READY (pendingRecord).
-            pendingRecord = PendingRecord(
+            pendingRecord = PlaybackService.PendingRecord(
                 resolved, source, ""
             )
             player.setMediaItem(
@@ -354,7 +354,7 @@ internal fun PlaybackService.stopPlayback() {
     prefetched = null
     exo?.stop()
     exo?.clearMediaItems()
-    stopForeground(STOP_FOREGROUND_REMOVE)
+    stopForeground(android.app.Service.STOP_FOREGROUND_REMOVE)
     stopping = false
     publishSessionExtras()
     Log.i(

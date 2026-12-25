@@ -70,7 +70,7 @@ internal fun PlayerController.switchQuality(context: Context, quality: QualityOp
     }
     val connected = controller
     if (connected == null) {
-        desiredPlay = PlayRequest(
+        desiredPlay = PlayerController.PlayRequest(
             video = video, quality = quality,
             dashCapHeight = quality.height,
             dashLockHeight = quality.height,

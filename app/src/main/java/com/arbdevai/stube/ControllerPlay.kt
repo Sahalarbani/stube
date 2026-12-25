@@ -75,7 +75,7 @@ internal fun PlayerController.play(
             _state.value.notificationPermissionDenied,
         qualityAuto = qualityAutoPref
     )
-    desiredPlay = PlayRequest(
+    desiredPlay = PlayerController.PlayRequest(
         video, quality, cap,
         // Manual terkunci persis pilihan; Auto adaptif.
         dashLockHeight = if (qualityAutoPref) 0
@@ -90,7 +90,7 @@ internal fun PlayerController.play(
 
 internal fun PlayerController.executePlay(
     connected: MediaController,
-    request: PlayRequest
+    request: PlayerController.PlayRequest
 ) {
     Log.i(
         "STubePlayback",
