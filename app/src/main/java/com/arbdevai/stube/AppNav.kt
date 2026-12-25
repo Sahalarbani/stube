@@ -314,4 +314,3 @@ val Categories = listOf(
     Category("Komedi", "komedi indonesia")
 )
 
-@OptIn(ExperimentalMaterial3Api::class)
