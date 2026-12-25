@@ -44,7 +44,7 @@ jobs:
             echo "ERROR: ExoPlayer dibuat di luar PlaybackService." >&2
             exit 1
           fi
-          grep -q "MediaController.Builder" app/src/main/java/com/arbdevai/stube/PlaybackController.kt || {
+          grep -rq "MediaController.Builder" app/src/main/java/com/arbdevai/stube/ || {
             echo "ERROR: MediaController UI hilang." >&2
             exit 1
           }

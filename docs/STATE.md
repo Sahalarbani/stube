@@ -1408,3 +1408,19 @@
   janky turun dari 69%, median mendekati 16ms, high input
   latency turun; BELUM terbukti HP, ukur sesudah update.
   Phone-proof BELUM.
+- v0.21.0 (2026-12-26): pecah semuanya tanpa terkecuali atas
+  perintah user. Semua file Kotlin main+test di bawah 600 baris
+  (terbesar HolderQueueBuild 599), 82 file main. PlaybackService
+  1983->583, PlayerScreen 1738->504, AppHolder 1724->372,
+  MainActivity 1384->467, PlaybackController 1113->591,
+  QueueRanker 1110->361, ChannelPage 1093->596, LocalDb 954->220,
+  AppRoot 933->558, Updater 778->344, FeedScreen 729->477,
+  WebFeed 709->439, CommentsUi 693->455, PersonalFeed 628->398,
+  QueueRankerTest 971->532. Metode kelas raksasa jadi extension
+  file per tanggung jawab, composable raksasa dipisah
+  VideoBox/Overlay/Below/SettingsSheet, efek root dipisah
+  AppEffects/AppPlayerEffects. Guard CI MediaController
+  disesuaikan ke direktori. Fitur/data/signing/logo/update
+  dipertahankan, tanpa perubahan perilaku disengaja.
+  Phone-proof belum: update in-app, klik kartun, geser feed,
+  player/miniplayer, gfxinfo janky vs 69%.
