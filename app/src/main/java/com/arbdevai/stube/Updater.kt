@@ -532,8 +532,8 @@ object Updater {
                 val merged = File(dir, target.name + ".merge")
                 FileOutputStream(merged).use { out ->
                     for (i in plan.indices) {
-                        chunkFiles[i].inputStream().use {
-                            it.copyTo(out)
+                        chunkFiles[i].inputStream().use { input ->
+                            input.copyTo(out)
                         }
                     }
                 }
