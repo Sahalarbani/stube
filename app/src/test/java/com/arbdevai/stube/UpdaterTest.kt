@@ -89,7 +89,11 @@ class UpdaterTest {
             plan.sumOf { it.last - it.first + 1 }
         )
         assertTrue(DownloadChunks.plan(0L).isEmpty())
-        assertEquals(1, DownloadChunks.plan(10L, 4).size
-            .coerceAtMost(4))
+        assertEquals(4, DownloadChunks.plan(10L, 4).size)
+        assertEquals(
+            10L,
+            DownloadChunks.plan(10L, 4)
+                .sumOf { it.last - it.first + 1 }
+        )
     }
 }
