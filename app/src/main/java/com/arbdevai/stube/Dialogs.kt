@@ -356,7 +356,7 @@ fun DialogLayer(
                         onClick = { holder.startUpdate(info) }
                     ) { Text("Update") }
                     is UpdateUiState.Downloading -> TextButton(
-                        onClick = { updateJob?.cancel() }
+                        onClick = { holder.updateJob?.cancel() }
                     ) { Text("Batal") }
                     is UpdateUiState.Verifying -> TextButton(
                         onClick = {},

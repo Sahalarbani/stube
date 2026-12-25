@@ -466,7 +466,7 @@ class MainActivity : ComponentActivity() {
 }
 
 /** Ukuran byte asli jadi MB satu desimal untuk panel update. */
-private fun formatMb(bytes: Long): String =
+fun formatMb(bytes: Long): String =
     String.format(java.util.Locale("id", "ID"), "%.1f MB", bytes / 1_000_000.0)
 
 /**
