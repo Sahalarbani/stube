@@ -56,7 +56,7 @@ import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 
-/** Tujuan halaman channel; url null = kartu lama, resolve sekali. */
+/**
  * Halaman channel desain B pilihan user: banner kecil, profil
  * rata tengah, grid 2 kolom, tab Video|Playlist. Header tampil
  * seketika dari nama/avatar yang sudah diketahui; detail
