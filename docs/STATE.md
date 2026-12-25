@@ -1265,3 +1265,12 @@
   BELUM: tap video saat musik jalan tidak macet, Batal/
   back membuka, scroll feed lebih ringan, gfxinfo ulang
   sesudah update (target janky turun dari 69%).
+  Tambahan kartun UNPLAYABLE: pola user semua kartun
+  gagal lagu bisa, dugaan kuat made-for-kids ditolak
+  client extractor (log buffer HP tidak memuat URL
+  kartun gagal terbaru, tidak diklaim per video).
+  Fallback resmi: dialog error tombol Putar lewat web
+  = WebFallbackScreen WebView sesi login sama, watch
+  tidak dicegat khusus fallback, musik native di-pause,
+  tombol Buka YouTube eksternal, back WebView lalu
+  tutup. Bukan impersonasi Kids/bypass umur.

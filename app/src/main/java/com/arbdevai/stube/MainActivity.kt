@@ -723,6 +723,9 @@ fun STubeApp() {
         mutableStateOf<List<VideoItem>>(emptyList())
     }
     var failedOpenPermanent by remember { mutableStateOf(false) }
+    var webFallbackVideo by remember {
+        mutableStateOf<VideoItem?>(null)
+    }
     var update by remember { mutableStateOf<UpdateUiState?>(null) }
     var updateJob by remember { mutableStateOf<Job?>(null) }
     // Status cek update manual: selalu terlihat, tidak senyap.
@@ -1809,7 +1812,10 @@ fun STubeApp() {
                 val failure = VideoOpenError.classify(e.message)
                 Log.w(
                     "STubeExtract",
-                    "gagal membuka url=${video.url} " +
+                    "gagal membuka videoId=" +
+                        video.url.substringAfter("v=")
+                            .substringBefore("&") +
+                        " url=${video.url} " +
                         "permanen=${failure.permanent}: " +
                         "${e.javaClass.simpleName} ${e.message}"
                 )
@@ -3433,16 +3439,41 @@ fun STubeApp() {
                 failedOpenVideo = null
             },
             title = { Text("Video tidak bisa diputar") },
-            text = { Text(openError ?: "") },
+            text = {
+                Text(
+                    (openError ?: "") +
+                        "\n\nBisa dicoba lewat web YouTube " +
+                        "di dalam STube (sesi login sama). " +
+                        "Sebagian video anak memang hanya " +
+                        "diizinkan di web/aplikasi resmi."
+                )
+            },
             confirmButton = {
-                TextButton(onClick = {
-                    openError = null
-                    failedOpenVideo = null
-                }) { Text("Tutup", color = Tokens.Accent) }
+                val fallbackVideo = failedOpenVideo
+                if (fallbackVideo != null) {
+                    TextButton(onClick = {
+                        openError = null
+                        failedOpenVideo = null
+                        if (playerState.isPlaying) {
+                            PlayerController.togglePlayPause()
+                        }
+                        webFallbackVideo = fallbackVideo
+                    }) {
+                        Text(
+                            "Putar lewat web",
+                            color = Tokens.Accent
+                        )
+                    }
+                }
             },
             dismissButton = {
                 val retryVideo = failedOpenVideo
-                if (!failedOpenPermanent && retryVideo != null) {
+                if (failedOpenPermanent || retryVideo == null) {
+                    TextButton(onClick = {
+                        openError = null
+                        failedOpenVideo = null
+                    }) { Text("Tutup", color = Tokens.Accent) }
+                } else if (retryVideo != null) {
                     TextButton(onClick = {
                         val retrySource = failedOpenSource
                         val retryExisting = failedOpenExisting
@@ -3456,6 +3487,61 @@ fun STubeApp() {
                 }
             }
         )
+    }
+
+    webFallbackVideo?.let { fallback ->
+        Box(
+            modifier = Modifier
+                .fillMaxSize()
+                .background(Tokens.Background)
+                .statusBarsPadding()
+        ) {
+            Column(modifier = Modifier.fillMaxSize()) {
+                Row(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .padding(
+                            horizontal = Tokens.SpaceMd,
+                            vertical = Tokens.SpaceSm
+                        ),
+                    verticalAlignment = Alignment.CenterVertically
+                ) {
+                    Text(
+                        "Web YouTube",
+                        color = Tokens.TextPrimary,
+                        fontWeight = FontWeight.Bold,
+                        modifier = Modifier.weight(1f)
+                    )
+                    TextButton(onClick = {
+                        runCatching {
+                            context.startActivity(
+                                Intent(
+                                    Intent.ACTION_VIEW,
+                                    android.net.Uri.parse(
+                                        fallback.url
+                                    )
+                                )
+                            )
+                        }
+                    }) {
+                        Text(
+                            "Buka YouTube",
+                            color = Tokens.Accent
+                        )
+                    }
+                    TextButton(onClick = {
+                        webFallbackVideo = null
+                    }) {
+                        Text("Tutup", color = Tokens.Accent)
+                    }
+                }
+                WebFallbackScreen(
+                    videoUrl = fallback.url,
+                    onClose = { webFallbackVideo = null },
+                    modifier = Modifier.fillMaxSize()
+                )
+            }
+        }
     }
 
     if (settingsOpen && !pipActive) {
