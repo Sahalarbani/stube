@@ -1147,3 +1147,6 @@
   back/dialog bar kembali, pinch zoom/pan/reset,
   volume/kecerahan + indikator, double-tap seek +
   seek bar + swipe turun tengah tidak regresi.
+  CI branch 51752708222 merah: RectangleShape salah
+  package (foundation.shape, benar ui.graphics);
+  satu-satunya unresolved, import lain lolos.
