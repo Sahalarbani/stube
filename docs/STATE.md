@@ -1226,3 +1226,19 @@
   Phone-proof BELUM: video kartun UNPLAYABLE tampil dialog
   Indonesia daftar tetap bisa dipilih, tanpa miniplayer dan
   dengan miniplayer, autoplay melewati video mati.
+  Tambahan bug kualitas manual (user 2026-12-25): pilih
+  1080/720 tidak berubah. Bukti log HP 22:13:19 manual
+  1080, reps DASH [144..1080], cap selector 1080, kualitas
+  AKTUAL tetap 720. Akar: manual dulu hanya MAKSIMUM cap
+  selector, adaptasi DASH bebas memilih di bawahnya.
+  Sekarang manual = KUNCI persis (min+max selector sama)
+  di switchQuality, play awal, dan transisi antrean service;
+  kunci dipetakan ke rep yang ada di MPD
+  (PlaybackPolicy.effectiveLockHeight + test, pilihan di
+  luar grup codec turun rep terbesar di bawahnya, bukan
+  tanpa track). Auto membersihkan kunci lalu cap adaptif;
+  auto turun buffering tetap cap saja. Sheet kualitas
+  menampilkan aktual + keterangan manual terkunci.
+  Progressive manual tetap format persis setMediaItem.
+  Phone-proof BELUM: manual 1080 aktual naik 1080, turun
+  720 aktual 720, Auto lepas kunci.

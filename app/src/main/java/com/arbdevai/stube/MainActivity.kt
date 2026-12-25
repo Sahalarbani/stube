@@ -6142,10 +6142,22 @@ fun ExpandedPlayer(
                     )
             ) {
                 Text(
-                    "Kualitas",
+                    "Kualitas" +
+                        if (state.actualQualityHeight > 0) {
+                            " • aktual " +
+                                "${state.actualQualityHeight}p"
+                        } else {
+                            ""
+                        },
                     color = Tokens.TextPrimary,
                     fontSize = Tokens.TextBody,
                     fontWeight = FontWeight.Bold
+                )
+                Text(
+                    "Manual terkunci persis pilihan; " +
+                        "Auto menyesuaikan jaringan.",
+                    color = Tokens.TextSecondary,
+                    fontSize = Tokens.TextCaption
                 )
                 Spacer(Modifier.height(Tokens.SpaceSm))
                 Row(

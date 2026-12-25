@@ -499,16 +499,27 @@ class PlaybackService : MediaSessionService() {
      * Progressive: constraint dibersihkan agar track tunggal
      * tidak dinyatakan tidak didukung.
      */
-    private fun applyTrackCap(player: ExoPlayer, capHeight: Int) {
+    private fun applyTrackCap(
+        player: ExoPlayer,
+        capHeight: Int,
+        lockHeight: Int = 0
+    ) {
         player.trackSelectionParameters =
             player.trackSelectionParameters.buildUpon().apply {
-                if (capHeight > 0) {
+                clearVideoSizeConstraints()
+                if (lockHeight > 0) {
+                    // Manual kunci persis rep pilihan.
+                    setMinVideoSize(0, lockHeight)
+                    setMaxVideoSize(10_000, lockHeight)
+                } else if (capHeight > 0) {
                     setMaxVideoSize(10_000, capHeight)
-                } else {
-                    clearVideoSizeConstraints()
                 }
             }.build()
-        Log.i("STubeDash", "cap track selector=${capHeight}p")
+        Log.i(
+            "STubeDash",
+            "cap track selector=${capHeight}p " +
+                "kunci=${lockHeight}p"
+        )
     }
 
     private fun refreshQualityPref() {
@@ -1018,6 +1029,8 @@ class PlaybackService : MediaSessionService() {
                     ?: 0
                 val dashCap = mediaItem.mediaMetadata.extras
                     ?.getInt(MediaItems.EXTRA_DASH_CAP, 0) ?: 0
+                val dashLock = mediaItem.mediaMetadata.extras
+                    ?.getInt(MediaItems.EXTRA_DASH_LOCK, 0) ?: 0
                 val itemIsDash = !mediaItem.mediaMetadata.extras
                     ?.getString(MediaItems.EXTRA_DASH_MPD)
                     .isNullOrBlank()
@@ -1039,7 +1052,9 @@ class PlaybackService : MediaSessionService() {
                 // Cap ditegakkan selector (manual maksimum /
                 // Auto cap); progressive constraint bersih.
                 applyTrackCap(
-                    player, if (itemIsDash) dashCap else 0
+                    player,
+                    if (itemIsDash) dashCap else 0,
+                    if (itemIsDash) dashLock else 0
                 )
                 // Preferensi kualitas milik prefs user (Auto/
                 // manual tersimpan), TIDAK ditimpa item yang
@@ -1670,9 +1685,10 @@ class PlaybackService : MediaSessionService() {
             return
         }
         val previous = queue.peekPrevious() ?: return
-        resolveAndPlay(previous, PlaySource.MANUAL) {
-            queue.commitPrevious()
-        }
+        resolveAndPlay(
+            previous, PlaySource.MANUAL,
+            commit = { queue.commitPrevious() }
+        )
     }
 
     /**
@@ -1777,7 +1793,9 @@ class PlaybackService : MediaSessionService() {
                         resolved, quality, source,
                         useDash = resolved.adaptive != null &&
                             !resolved.isLive,
-                        dashCapHeight = capHeight
+                        dashCapHeight = capHeight,
+                        dashLockHeight = if (isAutoQuality()) 0
+                        else quality.height
                     ),
                     0
                 )

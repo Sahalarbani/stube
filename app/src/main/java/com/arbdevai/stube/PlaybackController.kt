@@ -151,6 +151,7 @@ object PlayerController {
         val video: ResolvedVideo,
         val quality: QualityOption,
         val dashCapHeight: Int = 0,
+        val dashLockHeight: Int = 0,
         val startPositionMs: Long,
         val source: PlaySource = PlaySource.MANUAL,
         val sessionId: String = ""
@@ -677,8 +678,12 @@ object PlayerController {
             qualityAuto = qualityAutoPref
         )
         desiredPlay = PlayRequest(
-            video, quality, cap, startPositionMs, source,
-            sessionId
+            video, quality, cap,
+            // Manual terkunci persis pilihan; Auto adaptif.
+            dashLockHeight = if (qualityAutoPref) 0
+            else quality.height,
+            startPositionMs = startPositionMs, source = source,
+            sessionId = sessionId
         )
         desiredPlayWhenReady = true
         connect(context)
@@ -701,7 +706,8 @@ object PlayerController {
                 request.startPositionMs.coerceAtLeast(0),
                 useDash = request.video.adaptive != null &&
                     !request.video.isLive,
-                dashCapHeight = request.dashCapHeight
+                dashCapHeight = request.dashCapHeight,
+                dashLockHeight = request.dashLockHeight
             ),
             if (request.video.isLive) {
                 0
@@ -794,25 +800,33 @@ object PlayerController {
         qualityAutoPref = false
         qualityHeightPref = quality.height
         saveQualityPref(context)
-        // Manual = MAKSIMUM (roxmax): DASH cukup ubah cap
-        // track selector, segment berikut menyesuaikan,
-        // buffer tidak dibuang, label aktual mengikuti
-        // session extras. Progressive jalur lama di bawah.
+        // Manual = KUNCI persis: min+max selector sama di rep
+        // yang ada, segment berikut pindah ke tinggi pilihan,
+        // buffer tidak dibuang. Cap saja terbukti di HP manual
+        // 1080 aktual tetap 720 (selector adaptif memilih
+        // bawah), user menilai kualitas tidak berubah.
         val connectedDash = controller
         if (_state.value.isDash && connectedDash != null &&
             desiredPlay == null
         ) {
+            val lock = PlaybackPolicy.effectiveLockHeight(
+                quality.height,
+                video.adaptive?.video?.map { it.height }
+                    .orEmpty()
+            )
             connectedDash.trackSelectionParameters =
                 connectedDash.trackSelectionParameters
                     .buildUpon()
-                    .setMaxVideoSize(10_000, quality.height)
+                    .clearVideoSizeConstraints()
+                    .setMinVideoSize(0, lock)
+                    .setMaxVideoSize(10_000, lock)
                     .build()
             _state.value = _state.value.copy(
                 quality = quality, qualityAuto = false
             )
             Log.i(
                 "STubeDash",
-                "manual maksimum=${quality.height}p " +
+                "manual kunci=${quality.height}p " +
                     "cap selector, tanpa setMediaItem"
             )
             return
@@ -824,15 +838,18 @@ object PlayerController {
         desiredPlay?.let {
             desiredPlay = it.copy(
                 quality = quality,
-                dashCapHeight = quality.height
+                dashCapHeight = quality.height,
+                dashLockHeight = quality.height
             )
             return
         }
         val connected = controller
         if (connected == null) {
             desiredPlay = PlayRequest(
-                video, quality, quality.height,
-                _state.value.positionMs
+                video = video, quality = quality,
+                dashCapHeight = quality.height,
+                dashLockHeight = quality.height,
+                startPositionMs = _state.value.positionMs
             )
             connect(context)
             return
@@ -867,6 +884,7 @@ object PlayerController {
             connectedDash.trackSelectionParameters =
                 connectedDash.trackSelectionParameters
                     .buildUpon()
+                    .clearVideoSizeConstraints()
                     .setMaxVideoSize(10_000, cap)
                     .build()
             Log.i(
