@@ -1330,3 +1330,30 @@
   hilang, Putar lewat web halaman tampil musik pause
   sekali, klik berulang tidak toggle, back/scrim tutup,
   miniplayer tidak kena sentuh di balik overlay.
+
+- v0.18.4 OPENING FREEZE (bukti HP 2026-12-26 03:56-03:58
+  v0.18.3: kill app, buka lagi 03:56:17, klik Doraemon
+  resolve gagal UNPLAYABLE 6BzpxvD-Y24 ter-log 03:56:29
+  tapi screenshot indikator Membuka video+Batal tetap
+  tampil tanpa dialog/miniplayer, force-stop user
+  03:57:23; proses berikut gagal I081UhiiG1U 03:57:52,
+  klik Putar lewat web ter-log 4x 03:57:54-55 dan Tutup
+  5x 03:57:59-03:58:46, overlay tetap tampil, proses
+  hidup tanpa ANR; gfxinfo janky 79-83% median 34-36ms
+  p99 950-1250ms; ping 1.1.1.1 0% loss avg 33ms =
+  bukan jaringan mati). Akar pola sama overlay: state
+  opening dibaca root (BackPolicy/LaunchedEffect/
+  indikator di Column feed) + antrean dibangun paralel
+  sebelum resolve sukses sehingga video UNPLAYABLE
+  tetap membayar ranking/related search/log saat dialog
+  harus tampil + resolvedDeferred scope.async tidak ikut
+  dibatalkan Batal/timeout/tap lain + sourceScope antrean
+  lepas tidak dibatalkan saat queueJob mati. Perbaikan:
+  OpeningState holder terpisah OpeningOverlay.kt (root
+  hanya menulis, BackHandler sendiri, zIndex 9), antrean
+  dibangun SESUDAH resolve sukses (related tetap cache
+  StreamInfo sama), openingDeferred dibatalkan eksplisit,
+  sourceScope ikut mati bersama queueJob, log membuka
+  mulai/selesai/batal. Phone-proof BELUM: klik Doraemon
+  indikator hilang dialog tampil, Tutup langsung hilang,
+  Putar lewat web halaman tampil, Batal/back jalan.

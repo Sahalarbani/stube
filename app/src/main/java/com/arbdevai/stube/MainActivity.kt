@@ -143,6 +143,7 @@ import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Deferred
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
+import kotlin.coroutines.coroutineContext
 import kotlinx.coroutines.NonCancellable
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
@@ -154,6 +155,8 @@ import kotlinx.coroutines.withContext
 import kotlinx.coroutines.withTimeoutOrNull
 import kotlinx.coroutines.TimeoutCancellationException
 import kotlinx.coroutines.withTimeout
+import androidx.compose.runtime.snapshotFlow
+import kotlinx.coroutines.flow.first
 import okhttp3.OkHttpClient
 import okhttp3.Request
 
@@ -654,10 +657,14 @@ fun STubeApp() {
     var loadJob by remember { mutableStateOf<Job?>(null) }
     var loadGeneration by remember { mutableStateOf(0) }
     var loadingElapsedSec by remember { mutableStateOf(0L) }
-    var opening by remember { mutableStateOf(false) }
+    // Holder terpisah: root hanya menulis, tidak membaca
+    // (OpeningOverlay.kt, bukti freeze 03:56 v0.18.3).
+    val openingState = remember { OpeningState() }
     var openingJob by remember { mutableStateOf<Job?>(null) }
+    var openingDeferred by remember {
+        mutableStateOf<Deferred<ResolvedVideo>?>(null)
+    }
     var openingGeneration by remember { mutableStateOf(0) }
-    var openingTitle by remember { mutableStateOf("") }
     // Klik impresi menunggu bukti pemutaran (sekelas
     // recordPlayStart sesudah STATE_READY): stream gagal/403
     // tidak tercatat sebagai klik yang berhasil diputar.
@@ -1320,6 +1327,12 @@ fun STubeApp() {
             val sourceScope = CoroutineScope(
                 Dispatchers.IO + SupervisorJob()
             )
+            // Job antrean mati (error/batal/ganti video) =
+            // sumber lepas ikut batal, tidak terus fetch +
+            // rerank di belakang dialog error (03:57).
+            coroutineContext[Job]?.invokeOnCompletion {
+                sourceScope.cancel()
+            }
             // Related cepat v0.9.9: urutan sumber video sekarang
             // cache -> related dari resolve yang sedang jalan
             // (StreamInfo sama, TANPA fetch kedua) -> fetch
@@ -1662,8 +1675,12 @@ fun STubeApp() {
         // lama, bukan kunci semua tap (kronologi freeze user
         // 2026-12-26 01:32: Membuka video macet, UI terkunci).
         openingJob?.cancel()
+        openingDeferred?.cancel()
         val generation = ++openingGeneration
-        openingTitle = video.title
+        Log.i(
+            "STubeExtract",
+            "membuka video mulai url=${video.url}"
+        )
         openErrorState.clear()
         currentSource = source
         playStartedAt = System.currentTimeMillis()
@@ -1691,7 +1708,7 @@ fun STubeApp() {
             queue = listOf(video)
             queueDisplayCount = 0
         }
-        opening = true
+        openingState.active = true
         // Resolve jalan SEKALI; related antrean diambil dari
         // StreamInfo yang sama (v0.9.9), bukan fetch kedua
         // yang berebut jaringan. Antrean dibangun paralel,
@@ -1700,11 +1717,14 @@ fun STubeApp() {
         val resolvedDeferred = scope.async {
             ExtractorRepo.resolve(video.url)
         }
-        if (manualOrderArg == null) {
-            startQueueBuild(
-                video, existing, clickAtMs, resolvedDeferred
-            )
-        }
+        openingDeferred = resolvedDeferred
+        // Antrean dibangun SESUDAH resolve sukses, bukan
+        // paralel: bukti 03:56 kartun UNPLAYABLE tetap
+        // membayar ranking+related search+log antrean
+        // padahal video tidak pernah diputar, membebani
+        // main thread saat indikator harus hilang dan
+        // dialog error tampil. Related tetap dari
+        // StreamInfo resolve yang sama (cache).
         openingJob = scope.launch {
             try {
                 // Timeout UI 25 dtk: extractor IO yang macet di
@@ -1733,6 +1753,20 @@ fun STubeApp() {
                 PlayerController.play(
                     context, resolved, resumeMs, source, sessionId
                 )
+                Log.i(
+                    "STubeExtract",
+                    "membuka video selesai " +
+                        "${System.currentTimeMillis() - clickAtMs}ms"
+                )
+                if (manualOrderArg == null &&
+                    video.title.isNotBlank()
+                ) {
+                    startQueueBuild(
+                        video, existing,
+                        System.currentTimeMillis(),
+                        resolvedDeferred
+                    )
+                }
                 if (manualOrderArg != null) {
                     PlayerController.syncQueue(
                         currentUrl = video.url,
@@ -1768,6 +1802,7 @@ fun STubeApp() {
                     }
                 }
             } catch (e: TimeoutCancellationException) {
+                resolvedDeferred.cancel()
                 if (generation != openingGeneration) return@launch
                 pendingImpressionUrl = null
                 Log.w(
@@ -1855,19 +1890,22 @@ fun STubeApp() {
                 )
             } finally {
                 if (generation == openingGeneration) {
-                    opening = false
+                    openingState.active = false
                     openingJob = null
+                    openingDeferred = null
                 }
             }
         }
     }
 
     fun cancelOpening() {
-        if (!opening) return
+        if (!openingState.active) return
         openingGeneration++
         openingJob?.cancel()
+        openingDeferred?.cancel()
         openingJob = null
-        opening = false
+        openingDeferred = null
+        openingState.active = false
         queueGeneration++
         queueJob?.cancel()
         queueJob = null
@@ -2006,7 +2044,7 @@ fun STubeApp() {
         index: Int
     ) {
         if (order.isEmpty() || index !in order.indices) return
-        if (opening) return
+        if (openingState.active) return
         manualQueueTitle = detail.title
         manualOrder = order
         manualPlaylistDetail = detail
@@ -2411,12 +2449,15 @@ fun STubeApp() {
     // opening masuk kunci: transisi service yang terjadi saat
     // UI membuka video tidak hilang permanen; begitu opening
     // selesai efek jalan lagi dan merekonsiliasi URL terakhir.
-    LaunchedEffect(playerState.url, opening) {
+    LaunchedEffect(playerState.url) {
+        // Tunggu opening selesai tanpa membaca state-nya
+        // di root: transisi service saat UI membuka video
+        // tidak hilang, URL lama bukan transisi service.
+        snapshotFlow { openingState.active }
+            .first { !it }
         val url = playerState.url
-        // opening = UI sedang membuka video pilihan user;
-        // URL lama yang masih tampil bukan transisi service.
-        if (url.isBlank() || playerState.mode == PlayerMode.NONE ||
-            opening
+        if (url.isBlank() ||
+            playerState.mode == PlayerMode.NONE
         ) {
             return@LaunchedEffect
         }
@@ -2591,7 +2632,9 @@ fun STubeApp() {
                 playerState.mode == PlayerMode.EXPANDED,
             playerExpanded =
                 playerState.mode == PlayerMode.EXPANDED,
-            opening = opening,
+            // OpeningOverlay punya BackHandler sendiri,
+            // root tidak membaca state opening.
+            opening = false,
             searchOpen = searchOpen,
             channelResolving = channelResolving,
             channelErrorOpen = channelError != null,
@@ -3070,59 +3113,6 @@ fun STubeApp() {
                         onClose = { searchOpen = false }
                     )
                 }
-                if (opening) {
-                    Row(
-                        modifier = Modifier
-                            .align(Alignment.Center)
-                            .clip(RoundedCornerShape(Tokens.RadiusPill))
-                            .background(Tokens.GlassFillStrong)
-                            .border(
-                                Tokens.BorderWidth,
-                                Tokens.GlassBorder,
-                                RoundedCornerShape(Tokens.RadiusPill)
-                            )
-                            .padding(
-                                horizontal = Tokens.SpaceLg,
-                                vertical = Tokens.SpaceMd
-                            ),
-                        verticalAlignment = Alignment.CenterVertically
-                    ) {
-                        CircularProgressIndicator(
-                            modifier = Modifier.size(Tokens.IconSizeSmall),
-                            color = Tokens.Accent,
-                            strokeWidth = Tokens.SpaceXs
-                        )
-                        Spacer(Modifier.width(Tokens.SpaceSm))
-                        Text(
-                            if (openingTitle.isBlank()) {
-                                "Membuka video…"
-                            } else {
-                                "Membuka video…"
-                            },
-                            color = Tokens.TextPrimary,
-                            fontSize = Tokens.TextBody,
-                            maxLines = 1
-                        )
-                        Spacer(Modifier.width(Tokens.SpaceSm))
-                        Text(
-                            "Batal",
-                            color = Tokens.Accent,
-                            fontSize = Tokens.TextBody,
-                            fontWeight = FontWeight.Bold,
-                            modifier = Modifier
-                                .clip(
-                                    RoundedCornerShape(
-                                        Tokens.RadiusPill
-                                    )
-                                )
-                                .clickable { cancelOpening() }
-                                .padding(
-                                    horizontal = Tokens.SpaceSm,
-                                    vertical = Tokens.SpaceXs
-                                )
-                        )
-                    }
-                }
             }
         }
 
@@ -3425,6 +3415,11 @@ fun STubeApp() {
     // Overlay error + fallback web: composable kecil
     // terpisah, state holder tidak dibaca root (freeze
     // overlay 02:18 v0.18.2, lihat OpenErrorOverlay.kt).
+    OpeningOverlay(
+        state = openingState,
+        fullscreen = fullscreen,
+        onCancel = { cancelOpening() }
+    )
     OpenErrorOverlay(
         state = openErrorState,
         playerExpanded =
