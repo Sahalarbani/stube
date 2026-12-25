@@ -107,6 +107,37 @@ class PlaybackPolicyTest {
     }
 
     @Test
+    fun kunciManualKeRepYangAda() {
+        val reps = listOf(144, 240, 360, 480, 720, 1080)
+        // Pilihan persis ada: kunci persis itu (bukti HP manual
+        // 1080 aktual tetap 720 karena dulu hanya maksimum).
+        assertEquals(
+            1080,
+            PlaybackPolicy.effectiveLockHeight(1080, reps)
+        )
+        assertEquals(
+            720,
+            PlaybackPolicy.effectiveLockHeight(720, reps)
+        )
+        // Pilihan tidak ada di grup codec MPD: turun ke rep
+        // terbesar di bawahnya, bukan kunci tanpa track.
+        assertEquals(
+            720,
+            PlaybackPolicy.effectiveLockHeight(
+                1080, listOf(144, 360, 720)
+            )
+        )
+        assertEquals(
+            144,
+            PlaybackPolicy.effectiveLockHeight(100, reps)
+        )
+        assertEquals(
+            0,
+            PlaybackPolicy.effectiveLockHeight(720, emptyList())
+        )
+    }
+
+    @Test
     fun previousUlangDuluBaruLompat() {
         // Sudah jalan >3 detik: ulang lagu sekarang.
         assertTrue(

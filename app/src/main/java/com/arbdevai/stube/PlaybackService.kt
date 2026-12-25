@@ -144,6 +144,9 @@ private class STubeMediaSourceFactory(
  * activity mati. Autoplay lanjut antrean juga di sini, bukan
  * menunggu UI mengamati STATE_ENDED.
  */
+/** Batas autoplay melewati video permanen tidak tersedia. */
+private const val MAX_AUTOPLAY_SKIP = 5
+
 class PlaybackService : MediaSessionService() {
     private var exo: ExoPlayer? = null
     // Mode live/background musik (persist stube_player):
@@ -496,16 +499,27 @@ class PlaybackService : MediaSessionService() {
      * Progressive: constraint dibersihkan agar track tunggal
      * tidak dinyatakan tidak didukung.
      */
-    private fun applyTrackCap(player: ExoPlayer, capHeight: Int) {
+    private fun applyTrackCap(
+        player: ExoPlayer,
+        capHeight: Int,
+        lockHeight: Int = 0
+    ) {
         player.trackSelectionParameters =
             player.trackSelectionParameters.buildUpon().apply {
-                if (capHeight > 0) {
+                clearVideoSizeConstraints()
+                if (lockHeight > 0) {
+                    // Manual kunci persis rep pilihan.
+                    setMinVideoSize(0, lockHeight)
+                    setMaxVideoSize(10_000, lockHeight)
+                } else if (capHeight > 0) {
                     setMaxVideoSize(10_000, capHeight)
-                } else {
-                    clearVideoSizeConstraints()
                 }
             }.build()
-        Log.i("STubeDash", "cap track selector=${capHeight}p")
+        Log.i(
+            "STubeDash",
+            "cap track selector=${capHeight}p " +
+                "kunci=${lockHeight}p"
+        )
     }
 
     private fun refreshQualityPref() {
@@ -1015,6 +1029,8 @@ class PlaybackService : MediaSessionService() {
                     ?: 0
                 val dashCap = mediaItem.mediaMetadata.extras
                     ?.getInt(MediaItems.EXTRA_DASH_CAP, 0) ?: 0
+                val dashLock = mediaItem.mediaMetadata.extras
+                    ?.getInt(MediaItems.EXTRA_DASH_LOCK, 0) ?: 0
                 val itemIsDash = !mediaItem.mediaMetadata.extras
                     ?.getString(MediaItems.EXTRA_DASH_MPD)
                     .isNullOrBlank()
@@ -1036,7 +1052,9 @@ class PlaybackService : MediaSessionService() {
                 // Cap ditegakkan selector (manual maksimum /
                 // Auto cap); progressive constraint bersih.
                 applyTrackCap(
-                    player, if (itemIsDash) dashCap else 0
+                    player,
+                    if (itemIsDash) dashCap else 0,
+                    if (itemIsDash) dashLock else 0
                 )
                 // Preferensi kualitas milik prefs user (Auto/
                 // manual tersimpan), TIDAK ditimpa item yang
@@ -1607,7 +1625,7 @@ class PlaybackService : MediaSessionService() {
         queuePlayer?.notifyCommandsChanged()
     }
 
-    private fun playNext(source: PlaySource) {
+    private fun playNext(source: PlaySource, skipped: Int = 0) {
         val next = queue.peekNext()
         if (next == null) {
             Log.i(
@@ -1616,7 +1634,36 @@ class PlaybackService : MediaSessionService() {
             )
             return
         }
-        resolveAndPlay(next, source) { queue.commitNext() }
+        resolveAndPlay(
+            next, source,
+            commit = { queue.commitNext() },
+            onPermanentFailure = { failure ->
+                // Autoplay tidak boleh berhenti mati di video
+                // UNPLAYABLE/privat/dihapus: buang entri itu dan
+                // lanjut entri berikutnya, terbatas agar antrean
+                // busuk semua tidak jadi loop resolve tanpa ujung.
+                // Next manual tetap error jujur di tempat.
+                if (source == PlaySource.AUTOPLAY &&
+                    skipped < MAX_AUTOPLAY_SKIP &&
+                    queue.dropNext(next.url)
+                ) {
+                    Log.i(
+                        "STubePlayback",
+                        "autoplay melewati video tidak " +
+                            "tersedia url=${next.url} " +
+                            "dilewati=${skipped + 1}"
+                    )
+                    publishSessionExtras()
+                    playNext(source, skipped + 1)
+                    true
+                } else {
+                    if (source == PlaySource.AUTOPLAY) {
+                        queue.dropNext(next.url)
+                    }
+                    false
+                }
+            }
+        )
     }
 
     private fun playPrevious() {
@@ -1638,9 +1685,10 @@ class PlaybackService : MediaSessionService() {
             return
         }
         val previous = queue.peekPrevious() ?: return
-        resolveAndPlay(previous, PlaySource.MANUAL) {
-            queue.commitPrevious()
-        }
+        resolveAndPlay(
+            previous, PlaySource.MANUAL,
+            commit = { queue.commitPrevious() }
+        )
     }
 
     /**
@@ -1653,7 +1701,9 @@ class PlaybackService : MediaSessionService() {
     private fun resolveAndPlay(
         entry: QueueEntry,
         source: PlaySource,
-        commit: () -> QueueEntry?
+        commit: () -> QueueEntry?,
+        onPermanentFailure: (VideoOpenFailure) -> Boolean =
+            { false }
     ) {
         if (stopping) return
         val generation = ++transitionGeneration
@@ -1714,8 +1764,13 @@ class PlaybackService : MediaSessionService() {
                     resolved.qualities, capHeight
                 )
                 if (quality == null) {
-                    finalError =
-                        "Tidak ada stream yang bisa diputar."
+                    val failure = VideoOpenError.classify(
+                        "Tidak ada stream yang bisa diputar"
+                    )
+                    if (onPermanentFailure(failure)) {
+                        return@launch
+                    }
+                    finalError = failure.message
                     publishSessionExtras()
                     return@launch
                 }
@@ -1738,7 +1793,9 @@ class PlaybackService : MediaSessionService() {
                         resolved, quality, source,
                         useDash = resolved.adaptive != null &&
                             !resolved.isLive,
-                        dashCapHeight = capHeight
+                        dashCapHeight = capHeight,
+                        dashLockHeight = if (isAutoQuality()) 0
+                        else quality.height
                     ),
                     0
                 )
@@ -1757,12 +1814,19 @@ class PlaybackService : MediaSessionService() {
                 if (generation != transitionGeneration || stopping) {
                     return@launch
                 }
+                val failure = VideoOpenError.classify(e.message)
                 Log.w(
                     "STubePlayback",
-                    "resolve antrean gagal: ${e.message}"
+                    "resolve antrean gagal url=${entry.url} " +
+                        "permanen=${failure.permanent}: " +
+                        "${e.message}"
                 )
-                finalError = "Gagal membuka video berikutnya: " +
-                    (e.message ?: "sebab tidak diketahui")
+                if (failure.permanent &&
+                    onPermanentFailure(failure)
+                ) {
+                    return@launch
+                }
+                finalError = failure.message
                 publishSessionExtras()
             }
         }

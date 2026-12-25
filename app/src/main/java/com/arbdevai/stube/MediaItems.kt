@@ -35,10 +35,12 @@ object MediaItems {
     const val EXTRA_START_POSITION_MS = "stube_start_position_ms"
     // DASH tahap 2: MPD segar dari metadata resolve yang sama
     // (tidak di-cache, URL kedaluwarsa) + cap tinggi adaptif.
-    // Pilihan manual = MAKSIMUM (roxmax): cap ini batas atas
-    // track selector, boleh turun di bawahnya, label aktual.
+    // Manual = KUNCI persis (koreksi bukti HP 2026-12-25:
+    // manual 1080 cap saja aktual tetap 720, user menilai
+    // tidak berubah). Auto = cap adaptif tanpa kunci.
     const val EXTRA_DASH_MPD = "stube_dash_mpd"
     const val EXTRA_DASH_CAP = "stube_dash_cap"
+    const val EXTRA_DASH_LOCK = "stube_dash_lock"
 
     // Session extras service -> semua controller: keadaan yang
     // tidak bisa dibaca dari Player standar (error final vs
@@ -89,7 +91,8 @@ object MediaItems {
         sessionId: String = "",
         startPositionMs: Long = 0,
         useDash: Boolean = false,
-        dashCapHeight: Int = 0
+        dashCapHeight: Int = 0,
+        dashLockHeight: Int = 0
     ): MediaItem {
         val extras = Bundle().apply {
             quality.audioUrl?.let { putString(EXTRA_AUDIO_URL, it) }
@@ -130,6 +133,16 @@ object MediaItems {
                         EXTRA_DASH_CAP,
                         if (dashCapHeight > 0) dashCapHeight
                         else quality.height
+                    )
+                    // Kunci hanya ke rep yang benar-benar ada
+                    // di MPD ini; pilihan di luar grup codec
+                    // turun ke rep terbesar di bawahnya.
+                    putInt(
+                        EXTRA_DASH_LOCK,
+                        PlaybackPolicy.effectiveLockHeight(
+                            dashLockHeight,
+                            meta.video.map { it.height }
+                        )
                     )
                     Log.i(
                         "STubeDash",

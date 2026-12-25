@@ -76,6 +76,26 @@ object PlaybackPolicy {
             ?: qualities.minByOrNull { it.height }
 
     /**
+     * Tinggi kunci manual DASH yang benar-benar ada di reps:
+     * terbesar <= pilihan user, atau terkecil bila pilihan di
+     * bawah semua reps. Mengunci tinggi yang tidak ada di MPD
+     * (mis. 1080 hanya VP9, grup AVC maks 720) membuat selector
+     * tanpa track video. 0 = tidak ada reps / tidak mengunci.
+     */
+    fun effectiveLockHeight(
+        requestedHeight: Int,
+        availableHeights: List<Int>
+    ): Int {
+        if (requestedHeight <= 0 || availableHeights.isEmpty()) {
+            return 0
+        }
+        return availableHeights.filter { it <= requestedHeight }
+            .maxOrNull()
+            ?: availableHeights.minOrNull()
+            ?: 0
+    }
+
+    /**
      * seekToPrevious standar pemutar musik: sudah jalan lebih dari
      * [PREVIOUS_RESTART_MS] = ulang lagu sekarang dari awal; baru
      * mulai = lompat ke lagu sebelumnya. Tanpa riwayat selalu
