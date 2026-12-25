@@ -164,7 +164,7 @@ import okhttp3.OkHttpClient
 import okhttp3.Request
 
 
-
+/** Ukuran byte asli jadi MB satu desimal untuk panel update. */
 fun formatMb(bytes: Long): String =
     String.format(java.util.Locale("id", "ID"), "%.1f MB", bytes / 1_000_000.0)
 

@@ -57,7 +57,6 @@ import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 
 
-
 @Composable
 internal fun ChannelVideoCard(video: VideoItem, onClick: () -> Unit) {
     GlassCard(
@@ -179,8 +178,3 @@ internal fun EmptyText(message: String) {
     )
 }
 
-/**
- * Halaman detail playlist: header, Putar semua + Acak, daftar
- * urutan asli bernomor. Antrean playlist manual (tidak
- * di-rerank); pemanggil yang memegang antreannya.
- */

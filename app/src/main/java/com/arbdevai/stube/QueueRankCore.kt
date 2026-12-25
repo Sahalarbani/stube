@@ -4,7 +4,12 @@ import kotlin.math.ln
 import kotlin.math.min
 
 
-
+/**
+ * Susun antrean campuran. Murni dan deterministik: input sama =
+ * output sama (seri dipecah urutan kolam). Token inti/channel/
+ * artis dihitung SEKALI per kandidat; tidak ada Regex berulang
+ * di loop pemilihan (pelajaran ANR v0.8.0).
+ */
 fun rankQueue(
     candidates: List<QueueCandidate>,
     context: QueueContext

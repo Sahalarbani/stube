@@ -160,7 +160,14 @@ import kotlinx.coroutines.flow.first
 import okhttp3.OkHttpClient
 
 
-
+/**
+ * Sheet semua komentar: overlay sendiri (bukan
+ * ModalBottomSheet) agar back mengikuti matriks BackPolicy
+ * (CLOSE_PLAYER_SHEET) dan video tetap terlihat di atas
+ * seperti YouTube ori. Scrim ketuk / geser header ke bawah
+ * / tombol tutup / back = tutup. Pagination scroll dekat
+ * bawah, satu request, dedup id, error baris Coba lagi.
+ */
 @Composable
 fun CommentsSheet(
     data: CommentsData?,

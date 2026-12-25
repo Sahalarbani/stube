@@ -4,7 +4,6 @@ import kotlin.math.ln
 import kotlin.math.min
 
 
-
 internal val PartNumberRegex = Regex(
     """(?i)\b(?:part|bagian|episode|ep|vol|volume|chapter|bab)\s*\.?\s*(\d{1,3})\b|#(\d{1,3})\b"""
 )
@@ -216,9 +215,3 @@ fun durationMismatchPenalty(
     return min(coefficient * 3.0, coefficient * ln(ratio))
 }
 
-/**
- * Susun antrean campuran. Murni dan deterministik: input sama =
- * output sama (seri dipecah urutan kolam). Token inti/channel/
- * artis dihitung SEKALI per kandidat; tidak ada Regex berulang
- * di loop pemilihan (pelajaran ANR v0.8.0).
- */

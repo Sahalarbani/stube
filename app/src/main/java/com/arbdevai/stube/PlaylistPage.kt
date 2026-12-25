@@ -57,7 +57,11 @@ import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 
 
-
+/**
+ * Halaman detail playlist: header, Putar semua + Acak, daftar
+ * urutan asli bernomor. Antrean playlist manual (tidak
+ * di-rerank); pemanggil yang memegang antreannya.
+ */
 @Composable
 fun PlaylistPage(
     item: PlaylistItem,
