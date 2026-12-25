@@ -603,7 +603,7 @@ private val PlaylistItemSaver: Saver<PlaylistItem?, Any> =
         }
     )
 
-private val Categories = listOf(
+val Categories = listOf(
     // Untukmu = Beranda personal dari database lokal (default).
     // Trending = jelajah umum lama, tetap ada, tidak dihapus diam-diam.
     Category("Untukmu", null, personal = true),
@@ -672,8 +672,6 @@ fun STubeApp() {
     val focusManager = LocalFocusManager.current
     val pipActive = (context as? MainActivity)
         ?.pipActive?.value ?: false
-    var homeListEpoch by remember { mutableStateOf(0) }
-    val homeListState = remember(homeListEpoch) { LazyListState() }
     val holder = remember {
         STubeHolder(
             context = context,
@@ -690,6 +688,8 @@ fun STubeApp() {
     val openingState = holder.openingState
     val openErrorState = holder.openErrorState
     val sessionId = holder.sessionId
+    var homeListEpoch by holder::homeListEpoch
+    val homeListState = remember(homeListEpoch) { LazyListState() }
     var query by holder::query
     var submittedQuery by holder::submittedQuery
     var searchOpen by holder::searchOpen
@@ -1541,7 +1541,7 @@ fun STubeApp() {
                         isRefreshing = historyRefreshing,
                         onRefresh = {
                             historyRefreshing = true
-                            refreshHistory {
+                            holder.refreshHistory {
                                 historyRefreshing = false
                             }
                         },

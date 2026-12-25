@@ -160,7 +160,6 @@ import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.flow.map
 
 import androidx.compose.runtime.MutableState
-import kotlinx.coroutines.CoroutineScope
 
 /**
  * State holder + logika aplikasi (refactor 2026-12-26):
@@ -286,6 +285,7 @@ var commentsOpen by mutableStateOf(false)
 // terbuka, bukan sheet melayang di atas layar tanpa bar.
 var playerSettingsOpen by mutableStateOf(false)
 var category by mutableStateOf(Categories.first())
+var homeListEpoch by mutableStateOf(0)
 // Sesi aplikasi ini: minat sesaat dipisah dari profil jangka
 // panjang. Sumber daftar/putar dicatat sebagai sinyal selera.
 val sessionId = java.util.UUID.randomUUID().toString()
@@ -1447,7 +1447,7 @@ fun openChannel(
     // Default: di atas playlist bila playlist sedang terbuka
     // (mis. tap channel player), selain itu lapisan biasa.
     channelAbovePlaylist = abovePlaylist ?: (playlistItem != null)
-    if (playerMode == PlayerMode.EXPANDED) {
+    if (PlayerController.state.value.mode == PlayerMode.EXPANDED) {
         PlayerController.setMode(PlayerMode.MINI)
     }
     val known = canonicalChannelUrl(target.url)
