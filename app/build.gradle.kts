@@ -13,8 +13,8 @@ android {
         applicationId = "com.arbdevai.stube"
         minSdk = 29
         targetSdk = 36
-        versionCode = 1900
-        versionName = "0.19.0"
+        versionCode = 2000
+        versionName = "0.20.0"
     }
 
     lint {
