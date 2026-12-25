@@ -612,9 +612,13 @@ fun WebFeedScreen(
 fun WebFallbackScreen(
     videoUrl: String,
     onClose: () -> Unit,
+    onPageReady: () -> Unit = {},
     modifier: Modifier = Modifier
 ) {
     val context = LocalContext.current
+    val pageReadyFired = remember(videoUrl) {
+        java.util.concurrent.atomic.AtomicBoolean(false)
+    }
     val watchUrl = videoUrl.replace(
         "www.youtube.com", "m.youtube.com"
     )
@@ -664,6 +668,9 @@ fun WebFallbackScreen(
                     url: String?
                 ) {
                     CookieManager.getInstance().flush()
+                    if (pageReadyFired.compareAndSet(false, true)) {
+                        onPageReady()
+                    }
                     Log.i(
                         WEB_FEED_TAG,
                         "fallback web selesai host=" +

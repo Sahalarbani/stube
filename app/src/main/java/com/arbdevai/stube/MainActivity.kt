@@ -718,24 +718,9 @@ fun STubeApp() {
                 .getBoolean("autoplay", true)
         )
     }
-    var openError by remember { mutableStateOf<String?>(null) }
-    // Video yang gagal dibuka + boleh coba lagi atau permanen.
-    // Error buka video TIDAK memakai state error feed: daftar
-    // video harus tetap tampil dan bisa dipilih (bukti freeze
-    // semu HP 2026-12-25, error UNPLAYABLE mengganti feed).
-    var failedOpenVideo by remember {
-        mutableStateOf<VideoItem?>(null)
-    }
-    var failedOpenSource by remember {
-        mutableStateOf(PlaySource.MANUAL)
-    }
-    var failedOpenExisting by remember {
-        mutableStateOf<List<VideoItem>>(emptyList())
-    }
-    var failedOpenPermanent by remember { mutableStateOf(false) }
-    var webFallbackVideo by remember {
-        mutableStateOf<VideoItem?>(null)
-    }
+    // Holder terpisah: root hanya menulis, tidak membaca
+    // (bukti freeze overlay 02:18, lihat OpenErrorOverlay.kt).
+    val openErrorState = remember { OpenErrorState() }
     var update by remember { mutableStateOf<UpdateUiState?>(null) }
     var updateJob by remember { mutableStateOf<Job?>(null) }
     // Status cek update manual: selalu terlihat, tidak senyap.
@@ -1679,8 +1664,7 @@ fun STubeApp() {
         openingJob?.cancel()
         val generation = ++openingGeneration
         openingTitle = video.title
-        openError = null
-        failedOpenVideo = null
+        openErrorState.clear()
         currentSource = source
         playStartedAt = System.currentTimeMillis()
         val previous = currentVideo
@@ -1731,7 +1715,7 @@ fun STubeApp() {
                     resolvedDeferred.await()
                 }
                 if (generation != openingGeneration) return@launch
-                openError = null
+                openErrorState.clear()
                 // Catat ke database lokal + ambil posisi resume.
                 // IO singkat; gagal DB = resume 0, video tetap jalan.
                 // Resume dibaca saja; pencatatan putaran
@@ -1806,13 +1790,12 @@ fun STubeApp() {
                     queue = emptyList()
                     queueDisplayCount = 0
                 }
-                failedOpenVideo = video
-                failedOpenSource = source
-                failedOpenExisting = existing
-                failedOpenPermanent = false
-                openError = "Jaringan lambat, video belum " +
-                    "terbuka dalam 25 detik. Coba lagi atau " +
-                    "pilih video lain."
+                openErrorState.show(
+                    "Jaringan lambat, video belum " +
+                        "terbuka dalam 25 detik. Coba lagi " +
+                        "atau pilih video lain.",
+                    video, source, existing, permanent = false
+                )
             } catch (e: CancellationException) {
                 pendingImpressionUrl = null
                 throw e
@@ -1864,14 +1847,12 @@ fun STubeApp() {
                         it.url != video.url
                     }
                 }
-                failedOpenVideo = video
-                failedOpenSource = source
-                failedOpenExisting = existing
-                failedOpenPermanent = failure.permanent
-                // Selalu openError (banner player expanded /
-                // dialog di luar player), TIDAK PERNAH error
-                // feed yang mengganti seluruh daftar.
-                openError = failure.message
+                // Selalu overlay/banner error, TIDAK PERNAH
+                // error feed yang mengganti seluruh daftar.
+                openErrorState.show(
+                    failure.message, video, source, existing,
+                    permanent = failure.permanent
+                )
             } finally {
                 if (generation == openingGeneration) {
                     opening = false
@@ -2567,9 +2548,7 @@ fun STubeApp() {
         playerState.mode == PlayerMode.EXPANDED &&
         !playerSettingsOpen && !commentsOpen &&
         !settingsOpen && update == null &&
-        updateCheckStatus == null &&
-        !(openError != null &&
-            playerState.mode != PlayerMode.EXPANDED)
+        updateCheckStatus == null
     val immersiveNow by rememberUpdatedState(immersive)
     LaunchedEffect(immersive) {
         (context as? Activity)?.let { applyImmersive(it, immersive) }
@@ -2603,10 +2582,10 @@ fun STubeApp() {
 
     val backAction = BackPolicy.decide(
         BackState(
+            // Overlay error punya BackHandler sendiri
+            // (OpenErrorOverlay), root tidak membaca state-nya.
             dialogOpen = settingsOpen || update != null ||
-                updateCheckStatus != null ||
-                (openError != null &&
-                    playerState.mode != PlayerMode.EXPANDED),
+                updateCheckStatus != null,
             fullscreen = fullscreen,
             playerSheetOpen = commentsOpen &&
                 playerState.mode == PlayerMode.EXPANDED,
@@ -2625,10 +2604,7 @@ fun STubeApp() {
     )
     BackHandler(
         enabled = backAction != BackAction.EXIT_APP &&
-            (backAction != BackAction.CLOSE_DIALOG_OR_SHEET ||
-                (openError != null &&
-                    playerState.mode !=
-                    PlayerMode.EXPANDED)) &&
+            backAction != BackAction.CLOSE_DIALOG_OR_SHEET &&
             backAction != BackAction.CLOSE_WEB_POPUP &&
             backAction != BackAction.WEB_GO_BACK &&
             // Tab web tanpa lapisan: WebFeed yang memutuskan
@@ -2640,13 +2616,10 @@ fun STubeApp() {
                 channelError == null)
     ) {
         when (backAction) {
-            BackAction.CLOSE_DIALOG_OR_SHEET -> {
-                // Overlay error satu jendela: back menutupnya
-                // di sini; dialog jendela terpisah tetap
-                // menangani back-nya sendiri.
-                openError = null
-                failedOpenVideo = null
-            }
+            BackAction.CLOSE_DIALOG_OR_SHEET -> Unit
+                // Dialog jendela terpisah menangani back-nya
+                // sendiri; overlay error juga (handler-nya
+                // terdaftar sesudah handler ini, jadi menang).
             BackAction.EXIT_FULLSCREEN -> {
                 fullscreen = false
                 (context as? Activity)?.requestedOrientation =
@@ -3357,8 +3330,7 @@ fun STubeApp() {
                 },
                 onNext = { playNext() },
                 onPrevious = { playPrevious() },
-                openError = openError,
-                onDismissOpenError = { openError = null },
+                openErrorState = openErrorState,
                 onToggleAutoplay = {
                     autoplay = !autoplay
                     context.getSharedPreferences(
@@ -3450,185 +3422,18 @@ fun STubeApp() {
 }
     }
 
-    // Error membuka video di luar player expanded: overlay
-    // SATU jendela di atas daftar utuh, BUKAN AlertDialog.
-    // Bukti HP 2026-12-26 01:55 v0.18.0: dialog tampil tapi
-    // tombol Putar lewat web/Tutup tidak merespons, musik
-    // miniplayer jalan, playWhenReady toggle berulang di log
-    // (sentuhan sampai ke activity, bukan tombol dialog),
-    // tanpa ANR; user force-stop 01:56:39. Overlay ini
-    // memegang sentuhnya sendiri: scrim ketuk = tutup,
-    // kartu menelan ketuk, tombol besar, back ditangani
-    // BackHandler utama (CLOSE_DIALOG_OR_SHEET + openError).
-    if (openError != null &&
-        playerState.mode != PlayerMode.EXPANDED
-    ) {
-        Box(
-            modifier = Modifier
-                .fillMaxSize()
-                .background(Color.Black.copy(alpha = 0.62f))
-                .clickable(
-                    interactionSource = remember {
-                        MutableInteractionSource()
-                    },
-                    indication = null
-                ) {
-                    Log.i("STubeExtract", "overlay error tutup scrim")
-                    openError = null
-                    failedOpenVideo = null
-                },
-            contentAlignment = Alignment.Center
-        ) {
-            Column(
-                modifier = Modifier
-                    .padding(horizontal = Tokens.SpaceXl)
-                    .clip(RoundedCornerShape(Tokens.RadiusCard))
-                    .background(Tokens.GlassFillStrong)
-                    .border(
-                        Tokens.BorderWidth,
-                        Tokens.GlassBorder,
-                        RoundedCornerShape(Tokens.RadiusCard)
-                    )
-                    .clickable(
-                        interactionSource = remember {
-                            MutableInteractionSource()
-                        },
-                        indication = null
-                    ) {}
-                    .padding(Tokens.SpaceXl)
-            ) {
-                Text(
-                    "Video tidak bisa diputar",
-                    color = Tokens.TextPrimary,
-                    fontSize = Tokens.TextTitle,
-                    fontWeight = FontWeight.Bold
-                )
-                Spacer(Modifier.height(Tokens.SpaceMd))
-                Text(
-                    (openError ?: "") +
-                        "\n\nBisa dicoba lewat web YouTube " +
-                        "di dalam STube (sesi login sama). " +
-                        "Sebagian video anak memang hanya " +
-                        "diizinkan di web/aplikasi resmi.",
-                    color = Tokens.TextSecondary,
-                    fontSize = Tokens.TextBody
-                )
-                Spacer(Modifier.height(Tokens.SpaceLg))
-                Row(
-                    modifier = Modifier.fillMaxWidth(),
-                    horizontalArrangement = Arrangement.End,
-                    verticalAlignment = Alignment.CenterVertically
-                ) {
-                    val retryVideo = failedOpenVideo
-                    if (failedOpenPermanent || retryVideo == null) {
-                        TextButton(onClick = {
-                            Log.i(
-                                "STubeExtract",
-                                "overlay error tutup tombol"
-                            )
-                            openError = null
-                            failedOpenVideo = null
-                        }) {
-                            Text("Tutup", color = Tokens.Accent)
-                        }
-                    } else {
-                        TextButton(onClick = {
-                            val retrySource = failedOpenSource
-                            val retryExisting = failedOpenExisting
-                            openError = null
-                            failedOpenVideo = null
-                            open(
-                                retryVideo, retrySource,
-                                retryExisting
-                            )
-                        }) {
-                            Text(
-                                "Coba lagi",
-                                color = Tokens.Accent
-                            )
-                        }
-                    }
-                    val fallbackVideo = failedOpenVideo
-                    if (fallbackVideo != null) {
-                        TextButton(onClick = {
-                            Log.i(
-                                "STubeExtract",
-                                "overlay error putar lewat web"
-                            )
-                            openError = null
-                            failedOpenVideo = null
-                            if (playerState.isPlaying) {
-                                PlayerController
-                                    .togglePlayPause()
-                            }
-                            webFallbackVideo = fallbackVideo
-                        }) {
-                            Text(
-                                "Putar lewat web",
-                                color = Tokens.Accent,
-                                fontWeight = FontWeight.Bold
-                            )
-                        }
-                    }
-                }
-            }
+    // Overlay error + fallback web: composable kecil
+    // terpisah, state holder tidak dibaca root (freeze
+    // overlay 02:18 v0.18.2, lihat OpenErrorOverlay.kt).
+    OpenErrorOverlay(
+        state = openErrorState,
+        playerExpanded =
+            playerState.mode == PlayerMode.EXPANDED,
+        onRetry = { video, source, existing ->
+            open(video, source, existing)
         }
-    }
-
-    webFallbackVideo?.let { fallback ->
-        Box(
-            modifier = Modifier
-                .fillMaxSize()
-                .background(Tokens.Background)
-                .statusBarsPadding()
-        ) {
-            Column(modifier = Modifier.fillMaxSize()) {
-                Row(
-                    modifier = Modifier
-                        .fillMaxWidth()
-                        .padding(
-                            horizontal = Tokens.SpaceMd,
-                            vertical = Tokens.SpaceSm
-                        ),
-                    verticalAlignment = Alignment.CenterVertically
-                ) {
-                    Text(
-                        "Web YouTube",
-                        color = Tokens.TextPrimary,
-                        fontWeight = FontWeight.Bold,
-                        modifier = Modifier.weight(1f)
-                    )
-                    TextButton(onClick = {
-                        runCatching {
-                            context.startActivity(
-                                Intent(
-                                    Intent.ACTION_VIEW,
-                                    android.net.Uri.parse(
-                                        fallback.url
-                                    )
-                                )
-                            )
-                        }
-                    }) {
-                        Text(
-                            "Buka YouTube",
-                            color = Tokens.Accent
-                        )
-                    }
-                    TextButton(onClick = {
-                        webFallbackVideo = null
-                    }) {
-                        Text("Tutup", color = Tokens.Accent)
-                    }
-                }
-                WebFallbackScreen(
-                    videoUrl = fallback.url,
-                    onClose = { webFallbackVideo = null },
-                    modifier = Modifier.fillMaxSize()
-                )
-            }
-        }
-    }
+    )
+    WebFallbackOverlay(state = openErrorState)
 
     if (settingsOpen && !pipActive) {
         AlertDialog(
@@ -5181,8 +4986,7 @@ fun ExpandedPlayer(
     onOpenNext: (VideoItem) -> Unit,
     onNext: () -> Unit,
     onPrevious: () -> Unit,
-    openError: String?,
-    onDismissOpenError: () -> Unit,
+    openErrorState: OpenErrorState,
     onToggleAutoplay: () -> Unit,
     onToggleFullscreen: () -> Unit,
     commentsOpen: Boolean = false,
@@ -6133,6 +5937,7 @@ fun ExpandedPlayer(
                                 }
                                 onCommentsOpenChange(true)
                             }
+                        val openError = openErrorState.message
                         if (openError != null) {
                             Spacer(Modifier.height(Tokens.SpaceMd))
                             Row(
@@ -6161,12 +5966,14 @@ fun ExpandedPlayer(
                                     modifier = Modifier.weight(1f)
                                 )
                                 TextButton(onClick = {
-                                    onDismissOpenError()
+                                    openErrorState.clear()
                                     PlayerController.replay()
                                 }) {
                                     Text("Putar lagi", color = Tokens.Accent)
                                 }
-                                TextButton(onClick = onDismissOpenError) {
+                                TextButton(onClick = {
+                                    openErrorState.clear()
+                                }) {
                                     Text("Tutup", color = Tokens.Accent)
                                 }
                             }
