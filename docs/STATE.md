@@ -1187,3 +1187,8 @@
   home melayang + kontrol + tutup stop + expand restore,
   mode live berdampingan TikTok tidak pause/rebut mic,
   background/screen-off/panel tidak regresi.
+  CI branch 51799256018 merah: onGloballyPositioned
+  sourceRect nyangkut di sheet komentar (replace pola
+  graphicsLayer pertama), context di sana bukan Context;
+  dipindah ke kotak video ExpandedPlayer (graphicsLayer
+  dragDown+alpha). Pola: edit generik wajib jangkar unik.

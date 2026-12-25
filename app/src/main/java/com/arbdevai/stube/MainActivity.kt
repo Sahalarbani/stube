@@ -4579,16 +4579,6 @@ private fun CommentsSheet(
                 .align(Alignment.BottomCenter)
                 .fillMaxWidth()
                 .fillMaxHeight(0.82f)
-                .onGloballyPositioned { coordinates ->
-                    val bounds = coordinates.boundsInWindow()
-                    (context as? MainActivity)?.pipSourceRect =
-                        Rect(
-                            bounds.left.toInt(),
-                            bounds.top.toInt(),
-                            bounds.right.toInt(),
-                            bounds.bottom.toInt()
-                        )
-                }
                 .graphicsLayer {
                     translationY = dragDownPx.coerceAtLeast(0f)
                 }
@@ -5097,6 +5087,16 @@ fun ExpandedPlayer(
                             .background(Color.Black)
                     }
                 )
+                .onGloballyPositioned { coordinates ->
+                    val bounds = coordinates.boundsInWindow()
+                    (context as? MainActivity)?.pipSourceRect =
+                        Rect(
+                            bounds.left.toInt(),
+                            bounds.top.toInt(),
+                            bounds.right.toInt(),
+                            bounds.bottom.toInt()
+                        )
+                }
                 .onGloballyPositioned { coordinates ->
                     val bounds = coordinates.boundsInWindow()
                     (context as? MainActivity)?.pipSourceRect =
