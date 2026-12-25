@@ -479,7 +479,7 @@ object SearchHistoryStore {
     private const val KEY = "history"
     private const val MAX = 20
 
-    fun holder.load(context: Context): List<String> {
+    fun load(context: Context): List<String> {
         val raw = context.getSharedPreferences(PREFS, Context.MODE_PRIVATE)
             .getString(KEY, null) ?: return emptyList()
         return try {
@@ -501,8 +501,8 @@ object SearchHistoryStore {
 
     fun add(context: Context, query: String): List<String> {
         val q = query.trim()
-        if (q.isBlank()) return holder.load(context)
-        val next = (listOf(q) + holder.load(context).filter {
+        if (q.isBlank()) return load(context)
+        val next = (listOf(q) + load(context).filter {
             !it.equals(q, ignoreCase = true)
         }).take(MAX)
         save(context, next)
