@@ -380,4 +380,3 @@ class QueueRankerMoreTest : QueueTestBase() {
         assertTrue(result.heldReserve.isEmpty())
     }
 }
-}

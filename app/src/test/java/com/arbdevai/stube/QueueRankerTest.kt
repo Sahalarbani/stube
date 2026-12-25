@@ -10,7 +10,6 @@ import org.junit.Test
  * Kriteria antrean campuran v0.9.0 (rancangan user+Pablo+roxmax).
  * Ranker murni: semua test jalan di JVM tanpa Android/player.
  */
-class QueueRankerTest {
 
 class QueueRankerTest : QueueTestBase() {
     @Test
@@ -530,5 +529,4 @@ class QueueRankerTest : QueueTestBase() {
         assertEquals(mariah.url, provisional.display.first().url)
     }
 
-}
 }
