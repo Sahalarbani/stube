@@ -1242,3 +1242,35 @@
   Progressive manual tetap format persis setMediaItem.
   Phone-proof BELUM: manual 1080 aktual naik 1080, turun
   720 aktual 720, Auto lepas kunci.
+
+- v0.18.0 FREEZE UI (analisis HP 2026-12-26: gfxinfo
+  2315 frame 69,46% janky, median 32ms, slow UI thread
+  729, GC 8-18MB berulang; musik jalan = service sehat,
+  UI macet. Kronologi user 01:32: musik lama miniplayer,
+  tap DJ BRAVY X IBOT13, indikator Membuka video macet).
+  Akar tap: open() guard opening=true menolak SEMUA tap
+  berikutnya, resolve await TANPA timeout, tanpa batal;
+  extractor memang IO tapi opening mengunci UI. Sekarang
+  tap lain membatalkan resolve lama (generation guard,
+  hasil basi tidak diputar), timeout UI 25dtk pesan
+  jaringan jujur + Coba lagi, tombol Batal di indikator,
+  back = CANCEL_OPENING di BackPolicy+test, musik lama
+  tetap jalan. Posisi player dipisah StateFlow sendiri:
+  refresh 500ms tidak lagi copy PlayerUiState root
+  (seek bar/miniplayer saja yang collect). Thumbnail:
+  ImageCache memori LRU 24MB + disk 32MB + downsample
+  maks 720px + Call.cancel saat item keluar komposisi.
+  FeedCache tulis JSON thread latar berurutan, parse
+  di-cache memori, load antrean di IO. Phone-proof
+  BELUM: tap video saat musik jalan tidak macet, Batal/
+  back membuka, scroll feed lebih ringan, gfxinfo ulang
+  sesudah update (target janky turun dari 69%).
+  Tambahan kartun UNPLAYABLE: pola user semua kartun
+  gagal lagu bisa, dugaan kuat made-for-kids ditolak
+  client extractor (log buffer HP tidak memuat URL
+  kartun gagal terbaru, tidak diklaim per video).
+  Fallback resmi: dialog error tombol Putar lewat web
+  = WebFallbackScreen WebView sesi login sama, watch
+  tidak dicegat khusus fallback, musik native di-pause,
+  tombol Buka YouTube eksternal, back WebView lalu
+  tutup. Bukan impersonasi Kids/bypass umur.

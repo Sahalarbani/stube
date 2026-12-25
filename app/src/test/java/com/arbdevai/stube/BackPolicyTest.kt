@@ -131,6 +131,16 @@ class BackPolicyTest {
     }
 
     @Test
+    fun openingDibatalkanBackSebelumMinimize() {
+        assertEquals(
+            BackAction.CANCEL_OPENING,
+            BackPolicy.decide(
+                BackState(opening = true, playerExpanded = true)
+            )
+        )
+    }
+
+    @Test
     fun navbarSembunyiDiChannelPlaylist() {
         fun visible(
             channel: Boolean = false,

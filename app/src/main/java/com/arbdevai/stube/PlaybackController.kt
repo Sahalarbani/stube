@@ -169,6 +169,11 @@ object PlayerController {
 
     private val _state = MutableStateFlow(PlayerUiState())
     val state: StateFlow<PlayerUiState> = _state
+    // Posisi terpisah dari state root: update 2x/detik hanya
+    // menggerakkan seek bar/miniplayer, bukan recompose
+    // seluruh app (bukti gfxinfo janky 69% 2026-12-26).
+    private val _positionMs = MutableStateFlow(0L)
+    val positionMs: StateFlow<Long> = _positionMs
 
     // Player untuk PlayerView = MediaController yang terhubung
     // (null sebelum terhubung/sesudah dilepas).
@@ -586,7 +591,7 @@ object PlayerController {
             extractionMs =
                 extras?.getLong(MediaItems.EXTRA_EXTRACTION_MS) ?: 0,
             isPlaying = connected.isPlaying,
-            positionMs = connected.currentPosition.coerceAtLeast(0),
+            positionMs = connected.currentPosition.coerceAtLeast(0).also { _positionMs.value = it },
             durationMs = knownDurationMs(connected),
             buffering = connected.playbackState ==
                 Player.STATE_BUFFERING,
@@ -1002,13 +1007,21 @@ object PlayerController {
     fun refreshPosition() {
         val connected = controller ?: return
         if (_state.value.mode == PlayerMode.NONE) return
-        _state.value = _state.value.copy(
-            positionMs = connected.currentPosition.coerceAtLeast(0),
-            durationMs = knownDurationMs(connected),
-            isPlaying = connected.isPlaying,
-            isLive = _state.value.isLive ||
-                connected.isCurrentMediaItemLive
-        )
+        _positionMs.value =
+            connected.currentPosition.coerceAtLeast(0)
+        val duration = knownDurationMs(connected)
+        val live = _state.value.isLive ||
+            connected.isCurrentMediaItemLive
+        if (duration != _state.value.durationMs ||
+            connected.isPlaying != _state.value.isPlaying ||
+            live != _state.value.isLive
+        ) {
+            _state.value = _state.value.copy(
+                durationMs = duration,
+                isPlaying = connected.isPlaying,
+                isLive = live
+            )
+        }
     }
 
     /**

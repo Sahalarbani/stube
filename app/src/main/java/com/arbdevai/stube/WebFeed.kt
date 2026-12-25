@@ -596,3 +596,107 @@ fun WebFeedScreen(
         }
     }
 }
+
+/**
+ * Fallback resmi video UNPLAYABLE (mis. made-for-kids yang
+ * ditolak client extractor, pola user 2026-12-26: semua
+ * kartun gagal, lagu bisa). Putar lewat web YouTube di
+ * dalam STube dengan sesi login yang sama; watch TIDAK
+ * dicegat khusus layar ini. Bukan impersonasi client
+ * Kids, bukan bypass umur: halaman web resmi yang
+ * memutuskan bisa/tidak, termasuk bila akhirnya hanya
+ * bisa di aplikasi YouTube/Kids.
+ */
+@SuppressLint("SetJavaScriptEnabled")
+@Composable
+fun WebFallbackScreen(
+    videoUrl: String,
+    onClose: () -> Unit,
+    modifier: Modifier = Modifier
+) {
+    val context = LocalContext.current
+    val watchUrl = videoUrl.replace(
+        "www.youtube.com", "m.youtube.com"
+    )
+    val webView = remember(videoUrl) {
+        WebView(context).apply {
+            val settings = settings
+            settings.javaScriptEnabled = true
+            settings.domStorageEnabled = true
+            settings.loadsImagesAutomatically = true
+            settings.useWideViewPort = true
+            settings.loadWithOverviewMode = true
+            settings.allowFileAccess = false
+            settings.allowContentAccess = false
+            settings.mixedContentMode =
+                WebSettings.MIXED_CONTENT_NEVER_ALLOW
+            settings.mediaPlaybackRequiresUserGesture = false
+            settings.safeBrowsingEnabled = true
+            settings.userAgentString =
+                cleanUserAgent(settings.userAgentString)
+            val cookies = CookieManager.getInstance()
+            cookies.setAcceptCookie(true)
+            cookies.setAcceptThirdPartyCookies(this, true)
+            webViewClient = object : WebViewClient() {
+                override fun shouldOverrideUrlLoading(
+                    view: WebView,
+                    request: WebResourceRequest
+                ): Boolean {
+                    val uri = request.url
+                    val scheme = uri.scheme?.lowercase()
+                    if (scheme != "http" && scheme != "https") {
+                        return true
+                    }
+                    return if (isInternalHost(uri.host)) {
+                        false
+                    } else {
+                        runCatching {
+                            context.startActivity(
+                                Intent(Intent.ACTION_VIEW, uri)
+                            )
+                        }
+                        true
+                    }
+                }
+
+                override fun onPageFinished(
+                    view: WebView,
+                    url: String?
+                ) {
+                    CookieManager.getInstance().flush()
+                    Log.i(
+                        WEB_FEED_TAG,
+                        "fallback web selesai host=" +
+                            (url?.let { Uri.parse(it).host } ?: "?")
+                    )
+                }
+
+                override fun onReceivedSslError(
+                    view: WebView,
+                    handler: SslErrorHandler,
+                    error: android.net.http.SslError
+                ) {
+                    handler.cancel()
+                }
+            }
+            webChromeClient = WebChromeClient()
+            Log.i(WEB_FEED_TAG, "fallback web buka $watchUrl")
+            loadUrl(watchUrl)
+        }
+    }
+    DisposableEffect(videoUrl) {
+        onDispose {
+            CookieManager.getInstance().flush()
+            webView.stopLoading()
+            (webView.parent as? ViewGroup)?.removeView(webView)
+            webView.destroy()
+        }
+    }
+    BackHandler {
+        if (webView.canGoBack()) webView.goBack() else onClose()
+    }
+    AndroidView(
+        factory = { webView },
+        modifier = modifier
+    )
+}
