@@ -57,18 +57,6 @@ import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 
 /** Tujuan halaman channel; url null = kartu lama, resolve sekali. */
-data class ChannelTarget(
-    val name: String,
-    val avatar: String?,
-    val url: String?,
-    val sourceVideoUrl: String? = null
-)
-
-internal enum class ChannelTab(val label: String) {
-    VIDEO("Video"), PLAYLIST("Playlist")
-}
-
-/**
  * Halaman channel desain B pilihan user: banner kecil, profil
  * rata tengah, grid 2 kolom, tab Video|Playlist. Header tampil
  * seketika dari nama/avatar yang sudah diketahui; detail

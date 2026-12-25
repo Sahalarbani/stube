@@ -270,7 +270,6 @@ if (holder.searchOpen) {
         onClose = { holder.searchOpen = false }
     )
 }
-            }
 
         // Halaman channel/playlist di atas holder.tab; ExpandedPlayer
         // dan MiniPlayer dirender sesudahnya = selalu di atas.
