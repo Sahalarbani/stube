@@ -85,25 +85,25 @@ data class PlayerUiState(
  * pernah dipanggil service (komunikasi hanya MediaController).
  */
 object PlayerController {
-    private var appContext: Context? = null
-    private var controller: MediaController? = null
-    private var controllerFuture: ListenableFuture<MediaController>? =
+    internal var appContext: Context? = null
+    internal var controller: MediaController? = null
+    internal var controllerFuture: ListenableFuture<MediaController>? =
         null
-    private var expectedDisconnect = false
-    private var resolved: ResolvedVideo? = null
+    internal var expectedDisconnect = false
+    internal var resolved: ResolvedVideo? = null
 
     // Preferensi kualitas tersimpan antar sesi: Auto atau
     // manual tinggi tertentu. Manual dihormati persis; Auto
     // memilih dari kecepatan resolve nyata, maks 720p (jangan
     // 1080p di jaringan packet-loss HP user).
-    private var qualityAutoPref = true
-    private var qualityHeightPref = 720
+    internal var qualityAutoPref = true
+    internal var qualityHeightPref = 720
     // Cap sesi jaringan Auto (ditulis service saat penurunan
     // terbukti diterapkan, meluruh per PlaybackPolicy).
-    private var autoSessionCapHeight = 0
-    private var autoSessionCapAtMs = 0L
+    internal var autoSessionCapHeight = 0
+    internal var autoSessionCapAtMs = 0L
 
-    private fun loadQualityPref(context: Context) {
+    internal fun loadQualityPref(context: Context) {
         val prefs = context.getSharedPreferences(
             "stube_player", Context.MODE_PRIVATE
         )
@@ -115,7 +115,7 @@ object PlayerController {
             prefs.getLong("auto_session_cap_at", 0L)
     }
 
-    private fun saveQualityPref(context: Context) {
+    internal fun saveQualityPref(context: Context) {
         context.getSharedPreferences(
             "stube_player", Context.MODE_PRIVATE
         ).edit()
@@ -124,7 +124,7 @@ object PlayerController {
             .apply()
     }
 
-    private fun qualityCap(extractionMs: Long): Int =
+    internal fun qualityCap(extractionMs: Long): Int =
         if (!qualityAutoPref) {
             qualityHeightPref
         } else {
@@ -147,7 +147,7 @@ object PlayerController {
      * saat controller terhubung niat diterapkan berurutan:
      * putar item -> sinkron antrean -> play/pause -> seek.
      */
-    private data class PlayRequest(
+    internal data class PlayRequest(
         val video: ResolvedVideo,
         val quality: QualityOption,
         val dashCapHeight: Int = 0,
@@ -157,30 +157,30 @@ object PlayerController {
         val sessionId: String = ""
     )
 
-    private var desiredPlay: PlayRequest? = null
-    private var desiredQueue: MediaItems.QueueSync? = null
-    private var desiredPlayWhenReady: Boolean? = null
-    private var desiredSeekMs: Long? = null
+    internal var desiredPlay: PlayRequest? = null
+    internal var desiredQueue: MediaItems.QueueSync? = null
+    internal var desiredPlayWhenReady: Boolean? = null
+    internal var desiredSeekMs: Long? = null
     // Ketuk next/prev sebelum terhubung disimpan sebagai antrean
     // kronologis (true = next): ketuk dua kali tidak hilang dan
     // urutan next->prev tidak tertukar. Dibatasi agar ketukan
     // panik tidak jadi lompatan tak berujung.
-    private val pendingNav = ArrayDeque<Boolean>()
+    internal val pendingNav = ArrayDeque<Boolean>()
 
-    private val _state = MutableStateFlow(PlayerUiState())
+    internal val _state = MutableStateFlow(PlayerUiState())
     val state: StateFlow<PlayerUiState> = _state
     // Posisi terpisah dari state root: update 2x/detik hanya
     // menggerakkan seek bar/miniplayer, bukan recompose
     // seluruh app (bukti gfxinfo janky 69% 2026-12-26).
-    private val _positionMs = MutableStateFlow(0L)
+    internal val _positionMs = MutableStateFlow(0L)
     val positionMs: StateFlow<Long> = _positionMs
 
     // Player untuk PlayerView = MediaController yang terhubung
     // (null sebelum terhubung/sesudah dilepas).
-    private val _player = MutableStateFlow<Player?>(null)
+    internal val _player = MutableStateFlow<Player?>(null)
     val playerFlow: StateFlow<Player?> = _player
 
-    private val playerListener = object : Player.Listener {
+    internal val playerListener = object : Player.Listener {
         override fun onIsPlayingChanged(isPlaying: Boolean) {
             _state.value = _state.value.copy(isPlaying = isPlaying)
         }
@@ -319,12 +319,12 @@ object PlayerController {
         }
     }
 
-    private fun isDashItem(item: MediaItem): Boolean =
+    internal fun isDashItem(item: MediaItem): Boolean =
         !item.mediaMetadata.extras
             ?.getString(MediaItems.EXTRA_DASH_MPD)
             .isNullOrBlank()
 
-    private fun qualityOf(item: MediaItem): QualityOption? {
+    internal fun qualityOf(item: MediaItem): QualityOption? {
         val extras = item.mediaMetadata.extras ?: return null
         val height = extras.getInt(
             MediaItems.EXTRA_QUALITY_HEIGHT, 0
@@ -352,7 +352,7 @@ object PlayerController {
         )
     }
 
-    private fun resetUiState() {
+    internal fun resetUiState() {
         resolved = null
         desiredPlay = null
         desiredQueue = null
@@ -367,549 +367,27 @@ object PlayerController {
         )
     }
 
-    /** Hubungkan MediaController ke PlaybackService (idempotent). */
-    fun connect(context: Context) {
-        val app = context.applicationContext
-        // Mode live persist dibaca tiap connect: service yang
-        // baru dibuat membaca pref yang sama, toggle yang
-        // diganti saat controller lepas tetap terkirim.
-        val live = app.getSharedPreferences(
-            "stube_player", Context.MODE_PRIVATE
-        ).getBoolean("live_mode", false)
-        if (_state.value.liveMode != live) {
-            _state.value = _state.value.copy(liveMode = live)
-        }
-        if (controller != null || controllerFuture != null) return
-        appContext = app
-        expectedDisconnect = false
-        val token = SessionToken(
-            app, ComponentName(app, PlaybackService::class.java)
-        )
-        val future = MediaController.Builder(app, token)
-            .setListener(object : MediaController.Listener {
-                override fun onDisconnected(c: MediaController) {
-                    Log.i("STubePlayback", "controller terputus")
-                    if (controller === c) {
-                        controller = null
-                        controllerFuture = null
-                        _player.value = null
-                    }
-                    if (!expectedDisconnect &&
-                        _state.value.mode != PlayerMode.NONE &&
-                        desiredPlay == null
-                    ) {
-                        // Sesi dilepas service (stop panel/
-                        // notifikasi): UI tidak menampilkan
-                        // player hantu.
-                        resetUiState()
-                    }
-                }
 
-                override fun onExtrasChanged(
-                    c: MediaController,
-                    extras: Bundle
-                ) {
-                    applySessionExtras(extras)
-                }
-            })
-            .buildAsync()
-        controllerFuture = future
-        future.addListener({
-            try {
-                val connected = future.get()
-                controller = connected
-                _player.value = connected
-                connected.addListener(playerListener)
-                Log.i(
-                    "STubePlayback",
-                    "controller terhubung items=" +
-                        connected.mediaItemCount
-                )
-                applySessionExtras(connected.sessionExtras)
-                sendLiveMode(connected, _state.value.liveMode)
-                resyncFromController(connected)
-                flushIntent(connected)
-            } catch (e: Exception) {
-                Log.w(
-                    "STubePlayback",
-                    "gagal menghubungkan controller: " +
-                        e.javaClass.simpleName
-                )
-                if (controllerFuture === future) {
-                    controllerFuture = null
-                }
-                if (_state.value.mode != PlayerMode.NONE) {
-                    _state.value = _state.value.copy(
-                        buffering = false,
-                        error = "Gagal menghubungkan pemutar. " +
-                            "Coba lagi."
-                    )
-                }
-            }
-        }, ContextCompat.getMainExecutor(app))
-    }
 
-    /**
-     * Lepas controller (activity hancur). Service yang sedang
-     * memutar tetap foreground dan jalan; niat user dipertahankan
-     * untuk koneksi berikutnya.
-     */
-    fun disconnect() {
-        expectedDisconnect = true
-        controller?.removeListener(playerListener)
-        controller = null
-        _player.value = null
-        controllerFuture?.let { MediaController.releaseFuture(it) }
-        controllerFuture = null
-    }
 
-    /** Terapkan niat terakhir berurutan sesudah terhubung. */
-    private fun flushIntent(connected: MediaController) {
-        desiredPlay?.let { request ->
-            desiredPlay = null
-            executePlay(connected, request)
-        }
-        desiredQueue?.let { sync ->
-            desiredQueue = null
-            sendQueueSync(connected, sync)
-        }
-        desiredPlayWhenReady?.let { playWhenReady ->
-            desiredPlayWhenReady = null
-            connected.playWhenReady = playWhenReady
-        }
-        desiredSeekMs?.let { seekMs ->
-            desiredSeekMs = null
-            connected.seekTo(seekMs)
-        }
-        while (pendingNav.isNotEmpty()) {
-            if (pendingNav.removeFirst()) {
-                connected.seekToNext()
-            } else {
-                connected.seekToPrevious()
-            }
-        }
-    }
 
-    /** Next antrean service: perintah standar seekToNext. */
-    fun next() {
-        val connected = controller
-        if (connected != null) {
-            connected.seekToNext()
-        } else {
-            if (pendingNav.size < 10) pendingNav.addLast(true)
-            appContext?.let { connect(it) }
-        }
-    }
 
-    /** Prev antrean service: perintah standar seekToPrevious. */
-    fun previous() {
-        val connected = controller
-        if (connected != null) {
-            connected.seekToPrevious()
-        } else {
-            if (pendingNav.size < 10) pendingNav.addLast(false)
-            appContext?.let { connect(it) }
-        }
-    }
 
-    private fun applySessionExtras(extras: Bundle) {
-        val hasNext = extras.getBoolean(
-            MediaItems.EXTRA_SESSION_HAS_NEXT,
-            _state.value.hasNext
-        )
-        val hasPrevious = extras.getBoolean(
-            MediaItems.EXTRA_SESSION_HAS_PREVIOUS,
-            _state.value.hasPrevious
-        )
-        if (_state.value.mode == PlayerMode.NONE) {
-            // Kebenaran antrean tetap diperbarui; error/buffering
-            // tidak ditampilkan tanpa player.
-            _state.value = _state.value.copy(
-                hasNext = hasNext, hasPrevious = hasPrevious
-            )
-            return
-        }
-        val error = extras.getString(
-            MediaItems.EXTRA_SESSION_ERROR
-        )
-        val retrying = extras.getBoolean(
-            MediaItems.EXTRA_SESSION_RETRYING, false
-        )
-        val recoveryStatus = extras.getString(
-            MediaItems.EXTRA_SESSION_RECOVERY_STATUS
-        )
-        val actual = extras.getInt(
-            MediaItems.EXTRA_SESSION_ACTUAL_HEIGHT,
-            _state.value.actualQualityHeight
-        )
-        _state.value = _state.value.copy(
-            actualQualityHeight = actual,
-            error = error,
-            // Buffering diturunkan dari keadaan nyata, bukan
-            // latch lama: retrying ATAU player memang buffering.
-            // Rumus lama (retrying || buffering lama) macet true
-            // selamanya sesudah sekali buffering.
-            buffering = retrying ||
-                controller?.playbackState ==
-                Player.STATE_BUFFERING,
-            recoveryStatus = recoveryStatus,
-            hasNext = hasNext,
-            hasPrevious = hasPrevious
-        )
-    }
-
-    /**
-     * Sinkronkan UI dari sesi yang sudah ada (kembali ke aplikasi
-     * saat lagu jalan di latar / activity dibuat ulang) murni
-     * dari metadata controller.
-     */
-    private fun resyncFromController(connected: MediaController) {
-        if (desiredPlay != null) return
-        val item = connected.currentMediaItem
-        if (item == null || connected.mediaItemCount == 0) {
-            if (_state.value.mode != PlayerMode.NONE) {
-                resetUiState()
-            }
-            return
-        }
-        if (_state.value.mode != PlayerMode.NONE &&
-            _state.value.url ==
-            MediaItems.queueEntryOf(item).url
-        ) {
-            refreshPosition()
-            return
-        }
-        val entry = MediaItems.queueEntryOf(item)
-        val extras = item.mediaMetadata.extras
-        _state.value = PlayerUiState(
-            mode = PlayerMode.MINI,
-            title = entry.title,
-            uploader = entry.uploader,
-            thumbnail = entry.thumbnail,
-            quality = qualityOf(item),
-            isDash = isDashItem(item),
-            extractionMs =
-                extras?.getLong(MediaItems.EXTRA_EXTRACTION_MS) ?: 0,
-            isPlaying = connected.isPlaying,
-            positionMs = connected.currentPosition.coerceAtLeast(0).also { _positionMs.value = it },
-            durationMs = knownDurationMs(connected),
-            buffering = connected.playbackState ==
-                Player.STATE_BUFFERING,
-            url = entry.url,
-            viewCount = entry.viewCount,
-            isLive = entry.isLive ||
-                connected.isCurrentMediaItemLive,
-            uploaderAvatar = entry.uploaderAvatar,
-            uploaderUrl = entry.uploaderUrl,
-            description = entry.description,
-            likeCount = entry.likeCount,
-            uploadDateMs = entry.uploadDateMs,
-            ended = connected.playbackState == Player.STATE_ENDED,
-            playbackSpeed = connected.playbackParameters.speed,
-            hasNext = _state.value.hasNext,
-            hasPrevious = _state.value.hasPrevious,
-            notificationPermissionDenied =
-                _state.value.notificationPermissionDenied,
-            liveMode = _state.value.liveMode,
-            playWhenReady = connected.playWhenReady,
-            videoWidth = connected.videoSize.width,
-            videoHeight = connected.videoSize.height
-        )
-        Log.i("STubePlayback", "resync sesi aktif ke miniplayer")
-    }
 
     // Live / belum siap: duration == C.TIME_UNSET. Jangan dipaksa
     // 0 lalu ditampilkan 0:00; UI memakai isLive untuk badge LIVE.
-    private fun knownDurationMs(player: Player): Long =
+    internal fun knownDurationMs(player: Player): Long =
         if (player.duration == C.TIME_UNSET) {
             0
         } else {
             player.duration.coerceAtLeast(0)
         }
 
-    fun play(
-        context: Context,
-        video: ResolvedVideo,
-        startPositionMs: Long = 0,
-        source: PlaySource = PlaySource.MANUAL,
-        sessionId: String = ""
-    ) {
-        resolved = video
-        loadQualityPref(context)
-        val cap = qualityCap(video.extractionMs)
-        val quality = PlaybackPolicy.pickQuality(
-            video.qualities, cap
-        )
-        if (quality == null) {
-            // Daftar kualitas kosong: error jujur, bukan crash.
-            _state.value = _state.value.copy(
-                mode = PlayerMode.EXPANDED,
-                title = video.title,
-                url = video.url,
-                description = video.description,
-                likeCount = video.likeCount,
-                uploadDateMs = video.uploadDateMs,
-                buffering = false,
-                error = "Tidak ada stream yang bisa diputar."
-            )
-            return
-        }
-        _state.value = PlayerUiState(
-            mode = PlayerMode.EXPANDED,
-            title = video.title,
-            uploader = video.uploader,
-            thumbnail = video.thumbnail,
-            qualities = video.qualities,
-            quality = quality,
-            isDash = video.adaptive != null && !video.isLive,
-            actualQualityHeight = 0,
-            extractionMs = video.extractionMs,
-            buffering = true,
-            url = video.url,
-            viewCount = video.viewCount,
-            isLive = video.isLive,
-            liveMode = _state.value.liveMode,
-            playWhenReady = true,
-            uploaderAvatar = video.uploaderAvatar,
-            uploaderUrl = video.uploaderUrl,
-            description = video.description,
-            likeCount = video.likeCount,
-            uploadDateMs = video.uploadDateMs,
-            playbackSpeed = _state.value.playbackSpeed,
-            hasNext = _state.value.hasNext,
-            hasPrevious = _state.value.hasPrevious,
-            notificationPermissionDenied =
-                _state.value.notificationPermissionDenied,
-            qualityAuto = qualityAutoPref
-        )
-        desiredPlay = PlayRequest(
-            video, quality, cap,
-            // Manual terkunci persis pilihan; Auto adaptif.
-            dashLockHeight = if (qualityAutoPref) 0
-            else quality.height,
-            startPositionMs = startPositionMs, source = source,
-            sessionId = sessionId
-        )
-        desiredPlayWhenReady = true
-        connect(context)
-        controller?.let { flushIntent(it) }
-    }
 
-    private fun executePlay(
-        connected: MediaController,
-        request: PlayRequest
-    ) {
-        Log.i(
-            "STubePlayback",
-            "play quality=${request.quality.height} " +
-                "live=${request.video.isLive}"
-        )
-        connected.setMediaItem(
-            MediaItems.buildMediaItem(
-                request.video, request.quality,
-                request.source, request.sessionId,
-                request.startPositionMs.coerceAtLeast(0),
-                useDash = request.video.adaptive != null &&
-                    !request.video.isLive,
-                dashCapHeight = request.dashCapHeight,
-                dashLockHeight = request.dashLockHeight
-            ),
-            if (request.video.isLive) {
-                0
-            } else {
-                request.startPositionMs.coerceAtLeast(0)
-            }
-        )
-        connected.prepare()
-        connected.setPlaybackSpeed(_state.value.playbackSpeed)
-        connected.playWhenReady = true
-    }
 
-    /**
-     * Serahkan antrean Berikutnya (hasil ranker UI) ke service
-     * pemilik antrean. Niat terakhir menang; sinkron untuk video
-     * yang sudah tidak diputar ditolak service.
-     */
-    fun syncQueue(
-        currentUrl: String,
-        upcoming: List<VideoItem>,
-        autoplay: Boolean
-    ) {
-        val sync = MediaItems.QueueSync(
-            currentUrl = currentUrl,
-            upcoming = upcoming.map { QueueEntry.of(it) },
-            autoplay = autoplay
-        )
-        desiredQueue = sync
-        // Play request untuk video ini belum dieksekusi:
-        // sinkron ditahan sebagai niat dan dikirim sesudah
-        // item diputar (flushIntent), agar tidak ditolak
-        // service yang current-nya masih video lama.
-        if (desiredPlay?.video?.url == currentUrl) return
-        val connected = controller
-        if (connected != null) {
-            desiredQueue = null
-            sendQueueSync(connected, sync)
-        } else {
-            appContext?.let { connect(it) }
-        }
-    }
 
-    private fun sendQueueSync(
-        connected: MediaController,
-        sync: MediaItems.QueueSync
-    ) {
-        // Hasil sync diperiksa: kegagalan tidak senyap (antrean
-        // service kosong = next/autoplay mati tanpa sebab).
-        val future = connected.sendCustomCommand(
-            SessionCommand(
-                MediaItems.ACTION_SYNC_QUEUE, Bundle.EMPTY
-            ),
-            MediaItems.encodeQueueSync(
-                sync.currentUrl, sync.upcoming, sync.autoplay
-            )
-        )
-        future.addListener({
-            val failure = try {
-                val result = future.get()
-                if (result.resultCode ==
-                    SessionResult.RESULT_SUCCESS
-                ) {
-                    null
-                } else {
-                    "kode ${result.resultCode}"
-                }
-            } catch (e: Exception) {
-                e.javaClass.simpleName
-            }
-            if (failure != null) {
-                Log.w(
-                    "STubeQueue",
-                    "sinkron antrean gagal: $failure"
-                )
-                if (_state.value.mode != PlayerMode.NONE) {
-                    _state.value = _state.value.copy(
-                        error = "Sinkron antrean gagal " +
-                            "($failure). Berikutnya mungkin " +
-                            "tidak lanjut."
-                    )
-                }
-            }
-        }, ContextCompat.getMainExecutor(
-            appContext ?: return
-        ))
-    }
 
-    fun switchQuality(context: Context, quality: QualityOption) {
-        val video = resolved ?: return
-        qualityAutoPref = false
-        qualityHeightPref = quality.height
-        saveQualityPref(context)
-        // Manual = KUNCI persis: min+max selector sama di rep
-        // yang ada, segment berikut pindah ke tinggi pilihan,
-        // buffer tidak dibuang. Cap saja terbukti di HP manual
-        // 1080 aktual tetap 720 (selector adaptif memilih
-        // bawah), user menilai kualitas tidak berubah.
-        val connectedDash = controller
-        if (_state.value.isDash && connectedDash != null &&
-            desiredPlay == null
-        ) {
-            val lock = PlaybackPolicy.effectiveLockHeight(
-                quality.height,
-                video.adaptive?.video?.map { it.height }
-                    .orEmpty()
-            )
-            connectedDash.trackSelectionParameters =
-                connectedDash.trackSelectionParameters
-                    .buildUpon()
-                    .clearVideoSizeConstraints()
-                    .setMinVideoSize(0, lock)
-                    .setMaxVideoSize(10_000, lock)
-                    .build()
-            _state.value = _state.value.copy(
-                quality = quality, qualityAuto = false
-            )
-            Log.i(
-                "STubeDash",
-                "manual kunci=${quality.height}p " +
-                    "cap selector, tanpa setMediaItem"
-            )
-            return
-        }
-        _state.value = _state.value.copy(
-            quality = quality, buffering = true,
-            qualityAuto = false
-        )
-        desiredPlay?.let {
-            desiredPlay = it.copy(
-                quality = quality,
-                dashCapHeight = quality.height,
-                dashLockHeight = quality.height
-            )
-            return
-        }
-        val connected = controller
-        if (connected == null) {
-            desiredPlay = PlayRequest(
-                video = video, quality = quality,
-                dashCapHeight = quality.height,
-                dashLockHeight = quality.height,
-                startPositionMs = _state.value.positionMs
-            )
-            connect(context)
-            return
-        }
-        val position = connected.currentPosition
-        val wasPlaying = connected.playWhenReady
-        // Progressive (bukan DASH): ganti format memang
-        // setMediaItem, useDash=false bawaan.
-        _state.value = _state.value.copy(isDash = false)
-        connected.setMediaItem(
-            MediaItems.buildMediaItem(video, quality), position
-        )
-        connected.prepare()
-        connected.playWhenReady = wasPlaying
-    }
 
-    /** Mode Auto: tersimpan, langsung terapkan cap auto. */
-    fun setAutoQuality(context: Context) {
-        qualityAutoPref = true
-        saveQualityPref(context)
-        _state.value = _state.value.copy(qualityAuto = true)
-        val video = resolved ?: return
-        // DASH Auto: cap selector dari kecepatan resolve +
-        // cap sesi, adaptasi selector yang bekerja, tanpa
-        // setMediaItem/buffer reset.
-        val connectedDash = controller
-        if (_state.value.isDash && connectedDash != null &&
-            desiredPlay == null
-        ) {
-            loadQualityPref(context)
-            val cap = qualityCap(video.extractionMs)
-            connectedDash.trackSelectionParameters =
-                connectedDash.trackSelectionParameters
-                    .buildUpon()
-                    .clearVideoSizeConstraints()
-                    .setMaxVideoSize(10_000, cap)
-                    .build()
-            Log.i(
-                "STubeDash",
-                "auto cap selector=${cap}p tanpa setMediaItem"
-            )
-            return
-        }
-        val quality = PlaybackPolicy.pickQuality(
-            video.qualities, qualityCap(video.extractionMs)
-        ) ?: return
-        if (quality.height != _state.value.quality?.height) {
-            // Terapkan tanpa mengubah preferensi jadi manual.
-            val auto = qualityAutoPref
-            switchQuality(context, quality)
-            qualityAutoPref = auto
-            saveQualityPref(context)
-            _state.value = _state.value.copy(qualityAuto = true)
-        }
-    }
 
     fun setMode(mode: PlayerMode) {
         _state.value = _state.value.copy(mode = mode)
@@ -1063,7 +541,7 @@ object PlayerController {
         Log.i("STubePlayback", "toggle mode live=$enabled")
     }
 
-    private fun sendLiveMode(
+    internal fun sendLiveMode(
         connected: MediaController,
         enabled: Boolean
     ) {
