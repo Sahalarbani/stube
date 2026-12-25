@@ -375,9 +375,9 @@ fun androidx.compose.foundation.layout.BoxScope.HomeLayer(
                             val fresh = append.filter {
                                 it.url !in shownUrls
                             }
-                            feedReserve = holder.feedReserve.drop(append.size)
+                            holder.feedReserve = holder.feedReserve.drop(append.size)
                             if (fresh.isNotEmpty()) {
-                                videos = holder.videos + fresh
+                                holder.videos = holder.videos + fresh
                                 holder.recordImpressionsOncePerSession(fresh)
                                 Log.i(
                                     "STubeFeed",
@@ -429,10 +429,10 @@ fun androidx.compose.foundation.layout.BoxScope.HomeLayer(
                                     holder.openChannelOf(video)
                                 },
                                 onNotInterested = {
-                                    videos = holder.videos.filter { item ->
+                                    holder.videos = holder.videos.filter { item ->
                                         item.url != video.url
                                     }
-                                    feedReserve = holder.feedReserve.filter {
+                                    holder.feedReserve = holder.feedReserve.filter {
                                         item -> item.url != video.url
                                     }
                                     val queuePos = holder.queue
@@ -440,7 +440,7 @@ fun androidx.compose.foundation.layout.BoxScope.HomeLayer(
                                             item.url == video.url
                                         }
                                     if (queuePos > 0) {
-                                        queue = holder.queue.filterIndexed {
+                                        holder.queue = holder.queue.filterIndexed {
                                                 index, item ->
                                             index == 0 ||
                                                 item.url != video.url
@@ -563,7 +563,7 @@ fun androidx.compose.foundation.layout.BoxScope.HomeLayer(
                         onPick = { holder.submitSearch(it) },
                         onClearQuery = { holder.query = "" },
                         onDeleteHistoryItem = { item ->
-                            searchHistory = holder.searchHistory
+                            holder.searchHistory = holder.searchHistory
                                 .filter { it != item }
                             SearchHistoryStore.save(
                                 holder.context, holder.searchHistory
