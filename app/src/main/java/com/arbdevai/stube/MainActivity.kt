@@ -704,6 +704,20 @@ fun STubeApp() {
         )
     }
     var openError by remember { mutableStateOf<String?>(null) }
+    // Video yang gagal dibuka + boleh coba lagi atau permanen.
+    // Error buka video TIDAK memakai state error feed: daftar
+    // video harus tetap tampil dan bisa dipilih (bukti freeze
+    // semu HP 2026-12-25, error UNPLAYABLE mengganti feed).
+    var failedOpenVideo by remember {
+        mutableStateOf<VideoItem?>(null)
+    }
+    var failedOpenSource by remember {
+        mutableStateOf(PlaySource.MANUAL)
+    }
+    var failedOpenExisting by remember {
+        mutableStateOf<List<VideoItem>>(emptyList())
+    }
+    var failedOpenPermanent by remember { mutableStateOf(false) }
     var update by remember { mutableStateOf<UpdateUiState?>(null) }
     var updateJob by remember { mutableStateOf<Job?>(null) }
     // Status cek update manual: selalu terlihat, tidak senyap.
@@ -1008,6 +1022,30 @@ fun STubeApp() {
             }
             loading = false
         }
+        // Job mati karena exception apa pun tidak boleh
+        // meninggalkan feedRefreshing=true abadi: tombol
+        // Coba lagi/refresh berikutnya akan ditolak selamanya
+        // dan UI terasa freeze (audit error UNPLAYABLE).
+        loadJob?.invokeOnCompletion { cause ->
+            if (cause != null &&
+                cause !is CancellationException &&
+                generation == loadGeneration
+            ) {
+                Log.w(
+                    "STubeFeed",
+                    "muat daftar gagal: ${cause.message}"
+                )
+                feedRefreshing = false
+                loading = false
+                if (videos.isEmpty()) {
+                    error = "Gagal memuat, jaringan lambat " +
+                        "atau terputus."
+                } else {
+                    feedNotice = "Gagal memuat ulang — " +
+                        "menampilkan daftar sebelumnya."
+                }
+            }
+        }
     }
 
     fun refreshHistory(onDone: () -> Unit = {}) {
@@ -1069,6 +1107,19 @@ fun STubeApp() {
                 applyVariantResult(key, result, "lokal")
                 feedRefreshing = false
                 loading = false
+            }
+            loadJob?.invokeOnCompletion { cause ->
+                if (cause != null &&
+                    cause !is CancellationException &&
+                    generation == loadGeneration
+                ) {
+                    Log.w(
+                        "STubeFeed",
+                        "refresh lokal gagal: ${cause.message}"
+                    )
+                    feedRefreshing = false
+                    loading = false
+                }
             }
             return
         }
@@ -1598,6 +1649,8 @@ fun STubeApp() {
         manualOrderArg: List<VideoItem>? = null
     ) {
         if (opening) return
+        openError = null
+        failedOpenVideo = null
         currentSource = source
         playStartedAt = System.currentTimeMillis()
         val previous = currentVideo
@@ -1698,16 +1751,56 @@ fun STubeApp() {
                 throw e
             } catch (e: Exception) {
                 pendingImpressionUrl = null
-                // Gagal saat player expanded (mis. autoplay berikutnya)
-                // harus terlihat di player, bukan tenggelam di Beranda.
-                if (PlayerController.state.value.mode ==
-                    PlayerMode.EXPANDED
+                val failure = VideoOpenError.classify(e.message)
+                Log.w(
+                    "STubeExtract",
+                    "gagal membuka url=${video.url} " +
+                        "permanen=${failure.permanent}: " +
+                        "${e.javaClass.simpleName} ${e.message}"
+                )
+                // Antrean video gagal ini dibatalkan: hasil
+                // ranker-nya tidak boleh menyinkron antrean
+                // untuk video yang tidak pernah diputar.
+                if (manualOrderArg == null &&
+                    currentVideo?.url == video.url
                 ) {
-                    openError = "Gagal membuka video berikutnya: " +
-                        (e.message ?: "sebab tidak diketahui")
-                } else {
-                    error = "Gagal membuka video: ${e.message}"
+                    queueGeneration++
+                    queueJob?.cancel()
+                    queueJob = null
+                    queueBuilding = false
                 }
+                // Pulihkan video sebelumnya bila player lama
+                // masih itu; tanpa player lama, tidak ada video
+                // sekarang (miniplayer lama tidak nyangkut ke
+                // video gagal). Daftar feed TIDAK disentuh.
+                currentVideo = if (previous != null &&
+                    PlayerController.state.value.url ==
+                    previous.url
+                ) {
+                    previous
+                } else {
+                    null
+                }
+                if (currentVideo == null) {
+                    queue = emptyList()
+                    queueDisplayCount = 0
+                }
+                if (failure.permanent) {
+                    // Buang dari daftar tampil agar user langsung
+                    // pilih lain, bukan ketuk video mati lagi.
+                    videos = videos.filter { it.url != video.url }
+                    feedReserve = feedReserve.filter {
+                        it.url != video.url
+                    }
+                }
+                failedOpenVideo = video
+                failedOpenSource = source
+                failedOpenExisting = existing
+                failedOpenPermanent = failure.permanent
+                // Selalu openError (banner player expanded /
+                // dialog di luar player), TIDAK PERNAH error
+                // feed yang mengganti seluruh daftar.
+                openError = failure.message
             } finally {
                 opening = false
             }
@@ -2373,7 +2466,8 @@ fun STubeApp() {
         !playerSettingsOpen && !commentsOpen &&
         !settingsOpen && update == null &&
         updateCheckStatus == null &&
-        !(tab != AppTab.BERANDA && error != null)
+        !(openError != null &&
+            playerState.mode != PlayerMode.EXPANDED)
     val immersiveNow by rememberUpdatedState(immersive)
     LaunchedEffect(immersive) {
         (context as? Activity)?.let { applyImmersive(it, immersive) }
@@ -2409,7 +2503,8 @@ fun STubeApp() {
         BackState(
             dialogOpen = settingsOpen || update != null ||
                 updateCheckStatus != null ||
-                (tab != AppTab.BERANDA && error != null),
+                (openError != null &&
+                    playerState.mode != PlayerMode.EXPANDED),
             fullscreen = fullscreen,
             playerSheetOpen = commentsOpen &&
                 playerState.mode == PlayerMode.EXPANDED,
@@ -3218,15 +3313,39 @@ fun STubeApp() {
 }
     }
 
-    // Error membuka video dari feed WebView harus tetap terlihat;
-    // daftar native sedang tertutup layar Saran.
-    if (tab != AppTab.BERANDA && error != null) {
+    // Error membuka video di luar player expanded: dialog di
+    // atas daftar yang tetap utuh. Tutup/back kembali memilih
+    // video lain; coba lagi hanya bila bukan permanen.
+    if (openError != null &&
+        playerState.mode != PlayerMode.EXPANDED
+    ) {
         AlertDialog(
-            onDismissRequest = { error = null },
-            title = { Text("Gagal membuka video") },
-            text = { Text(error ?: "") },
+            onDismissRequest = {
+                openError = null
+                failedOpenVideo = null
+            },
+            title = { Text("Video tidak bisa diputar") },
+            text = { Text(openError ?: "") },
             confirmButton = {
-                TextButton(onClick = { error = null }) { Text("Tutup") }
+                TextButton(onClick = {
+                    openError = null
+                    failedOpenVideo = null
+                }) { Text("Tutup", color = Tokens.Accent) }
+            },
+            dismissButton = {
+                val retryVideo = failedOpenVideo
+                if (!failedOpenPermanent && retryVideo != null) {
+                    TextButton(onClick = {
+                        val retrySource = failedOpenSource
+                        val retryExisting = failedOpenExisting
+                        openError = null
+                        failedOpenVideo = null
+                        open(
+                            retryVideo, retrySource,
+                            retryExisting
+                        )
+                    }) { Text("Coba lagi", color = Tokens.Accent) }
+                }
             }
         )
     }

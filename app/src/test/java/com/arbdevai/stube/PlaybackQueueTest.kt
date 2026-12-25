@@ -87,6 +87,24 @@ class PlaybackQueueTest {
     }
 
     @Test
+    fun dropNextHanyaKepalaAntreanYangCocok() {
+        val queue = PlaybackQueue()
+        queue.setCurrent(entry("a"))
+        queue.syncUpcoming(
+            entry("a").url,
+            listOf(entry("b"), entry("c")),
+            autoplay = true
+        )
+        // URL bukan kepala: tidak membuang apa pun.
+        assertFalse(queue.dropNext(entry("c").url))
+        assertEquals(entry("b"), queue.peekNext())
+        // Kepala permanen gagal: dibuang, autoplay lanjut ke c.
+        assertTrue(queue.dropNext(entry("b").url))
+        assertEquals(entry("c"), queue.peekNext())
+        assertEquals(entry("a"), queue.current)
+    }
+
+    @Test
     fun clearMengosongkanSemua() {
         val queue = PlaybackQueue()
         queue.setCurrent(entry("a"))

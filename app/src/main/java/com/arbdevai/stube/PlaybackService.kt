@@ -144,6 +144,9 @@ private class STubeMediaSourceFactory(
  * activity mati. Autoplay lanjut antrean juga di sini, bukan
  * menunggu UI mengamati STATE_ENDED.
  */
+/** Batas autoplay melewati video permanen tidak tersedia. */
+private const val MAX_AUTOPLAY_SKIP = 5
+
 class PlaybackService : MediaSessionService() {
     private var exo: ExoPlayer? = null
     // Mode live/background musik (persist stube_player):
@@ -1607,7 +1610,7 @@ class PlaybackService : MediaSessionService() {
         queuePlayer?.notifyCommandsChanged()
     }
 
-    private fun playNext(source: PlaySource) {
+    private fun playNext(source: PlaySource, skipped: Int = 0) {
         val next = queue.peekNext()
         if (next == null) {
             Log.i(
@@ -1616,7 +1619,36 @@ class PlaybackService : MediaSessionService() {
             )
             return
         }
-        resolveAndPlay(next, source) { queue.commitNext() }
+        resolveAndPlay(
+            next, source,
+            commit = { queue.commitNext() },
+            onPermanentFailure = { failure ->
+                // Autoplay tidak boleh berhenti mati di video
+                // UNPLAYABLE/privat/dihapus: buang entri itu dan
+                // lanjut entri berikutnya, terbatas agar antrean
+                // busuk semua tidak jadi loop resolve tanpa ujung.
+                // Next manual tetap error jujur di tempat.
+                if (source == PlaySource.AUTOPLAY &&
+                    skipped < MAX_AUTOPLAY_SKIP &&
+                    queue.dropNext(next.url)
+                ) {
+                    Log.i(
+                        "STubePlayback",
+                        "autoplay melewati video tidak " +
+                            "tersedia url=${next.url} " +
+                            "dilewati=${skipped + 1}"
+                    )
+                    publishSessionExtras()
+                    playNext(source, skipped + 1)
+                    true
+                } else {
+                    if (source == PlaySource.AUTOPLAY) {
+                        queue.dropNext(next.url)
+                    }
+                    false
+                }
+            }
+        )
     }
 
     private fun playPrevious() {
@@ -1653,7 +1685,9 @@ class PlaybackService : MediaSessionService() {
     private fun resolveAndPlay(
         entry: QueueEntry,
         source: PlaySource,
-        commit: () -> QueueEntry?
+        commit: () -> QueueEntry?,
+        onPermanentFailure: (VideoOpenFailure) -> Boolean =
+            { false }
     ) {
         if (stopping) return
         val generation = ++transitionGeneration
@@ -1714,8 +1748,13 @@ class PlaybackService : MediaSessionService() {
                     resolved.qualities, capHeight
                 )
                 if (quality == null) {
-                    finalError =
-                        "Tidak ada stream yang bisa diputar."
+                    val failure = VideoOpenError.classify(
+                        "Tidak ada stream yang bisa diputar"
+                    )
+                    if (onPermanentFailure(failure)) {
+                        return@launch
+                    }
+                    finalError = failure.message
                     publishSessionExtras()
                     return@launch
                 }
@@ -1757,12 +1796,19 @@ class PlaybackService : MediaSessionService() {
                 if (generation != transitionGeneration || stopping) {
                     return@launch
                 }
+                val failure = VideoOpenError.classify(e.message)
                 Log.w(
                     "STubePlayback",
-                    "resolve antrean gagal: ${e.message}"
+                    "resolve antrean gagal url=${entry.url} " +
+                        "permanen=${failure.permanent}: " +
+                        "${e.message}"
                 )
-                finalError = "Gagal membuka video berikutnya: " +
-                    (e.message ?: "sebab tidak diketahui")
+                if (failure.permanent &&
+                    onPermanentFailure(failure)
+                ) {
+                    return@launch
+                }
+                finalError = failure.message
                 publishSessionExtras()
             }
         }

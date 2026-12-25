@@ -1195,3 +1195,34 @@
   Branch review/v0.17.0-live-pip commit dda86a1 CI
   dispatch 51799527349 HIJAU (guard + unit test termasuk
   PipPolicyTest + build signed APK). Rilis main v0.17.0.
+
+- v0.17.1 FREEZE SEMU ERROR UNPLAYABLE (bukti HP user
+  2026-12-25 22:10 screenshot + log DevMCP: v0.17.0 terpasang,
+  TIDAK ada ANR/crash STube di log; user force-stop berulang
+  22:09:51/22:10:49/22:11:10; error UNPLAYABLE tidak ter-log
+  sama sekali). Akar dari code: open() gagal resolve menulis
+  state error FEED, cabang Beranda mengganti seluruh daftar
+  video dengan layar error penuh + Coba lagi refreshFeed,
+  pesan extractor Inggris mentah; currentVideo/antrean sudah
+  diganti video gagal sebelum resolve. Terasa freeze walau
+  proses hidup, juga tanpa miniplayer (klarifikasi user).
+  Perbaikan: VideoOpenError murni + test mengklasifikasi
+  UNPLAYABLE/privat/umur/hak cipta/tanpa stream = permanen
+  pesan Indonesia jujur, jaringan = bukan permanen. Error
+  buka video selalu openError: dialog di atas daftar utuh di
+  luar player (Tutup/back pilih lain, Coba lagi hanya bukan
+  permanen), banner player expanded tetap. Daftar feed tidak
+  disentuh; video permanen dibuang dari daftar tampil/reserve;
+  antrean video gagal dibatalkan (generation+job), currentVideo
+  dipulihkan ke player lama bila masih itu, tanpa player lama
+  dikosongkan. Log STubeExtract gagal url+permanen+sebab.
+  Autoplay antrean: entri permanen gagal di service dibuang
+  (PlaybackQueue.dropNext + test) dan lanjut entri berikut
+  maks 5 skip, sesudah itu error jujur; next manual error di
+  tempat, entri permanen tetap dibuang dari kepala antrean.
+  Anti-nyangkut: load feed/refresh lokal mati exception tidak
+  lagi meninggalkan feedRefreshing=true abadi (invokeOnCompletion
+  generasi sama) yang menolak Coba lagi selamanya.
+  Phone-proof BELUM: video kartun UNPLAYABLE tampil dialog
+  Indonesia daftar tetap bisa dipilih, tanpa miniplayer dan
+  dengan miniplayer, autoplay melewati video mati.

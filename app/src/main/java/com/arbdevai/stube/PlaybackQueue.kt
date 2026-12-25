@@ -115,6 +115,19 @@ class PlaybackQueue {
         return next
     }
 
+    /**
+     * Buang entri berikutnya yang terbukti permanen tidak bisa
+     * diputar (UNPLAYABLE/privat/dihapus) agar autoplay lanjut
+     * ke entri sesudahnya, bukan berhenti mati. Hanya membuang
+     * bila kepala antrean masih entri itu; mengembalikan true
+     * bila benar dibuang.
+     */
+    fun dropNext(url: String): Boolean {
+        if (upcoming.firstOrNull()?.url != url) return false
+        upcoming = upcoming.drop(1)
+        return true
+    }
+
     fun peekPrevious(): QueueEntry? = history.lastOrNull()
 
     /** Kembali ke entri sebelumnya sesudah resolve berhasil. */
