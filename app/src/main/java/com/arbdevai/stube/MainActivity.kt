@@ -152,6 +152,8 @@ import kotlinx.coroutines.async
 import kotlinx.coroutines.cancel
 import kotlinx.coroutines.withContext
 import kotlinx.coroutines.withTimeoutOrNull
+import kotlinx.coroutines.TimeoutCancellationException
+import kotlinx.coroutines.withTimeout
 import okhttp3.OkHttpClient
 import okhttp3.Request
 
@@ -643,6 +645,9 @@ fun STubeApp() {
     var loadGeneration by remember { mutableStateOf(0) }
     var loadingElapsedSec by remember { mutableStateOf(0L) }
     var opening by remember { mutableStateOf(false) }
+    var openingJob by remember { mutableStateOf<Job?>(null) }
+    var openingGeneration by remember { mutableStateOf(0) }
+    var openingTitle by remember { mutableStateOf("") }
     // Klik impresi menunggu bukti pemutaran (sekelas
     // recordPlayStart sesudah STATE_READY): stream gagal/403
     // tidak tercatat sebagai klik yang berhasil diputar.
@@ -1229,10 +1234,17 @@ fun STubeApp() {
             if (generation != queueGeneration) return@launch
             // Pool reserve personal lebih kaya dari tampilan;
             // cache tampilan cadangan untuk cache lama.
-            val personalCache = FeedCache.load(context, "personal#pool")
-                .ifEmpty { FeedCache.load(context, "personal") }
-            val trendingCache = FeedCache.load(context, "trending")
-            val trendingAge = FeedCache.ageMs(context, "trending")
+            val (personalCache, trendingCache, trendingAge) =
+                withContext(Dispatchers.IO) {
+                    Triple(
+                        FeedCache.load(context, "personal#pool")
+                            .ifEmpty {
+                                FeedCache.load(context, "personal")
+                            },
+                        FeedCache.load(context, "trending"),
+                        FeedCache.ageMs(context, "trending")
+                    )
+                }
             val trendingFresh = if (trendingAge != null &&
                 trendingAge < QueueLimits.TRENDING_CACHE_MAX_AGE_MS
             ) {
@@ -1648,7 +1660,12 @@ fun STubeApp() {
         pushHistory: Boolean = true,
         manualOrderArg: List<VideoItem>? = null
     ) {
-        if (opening) return
+        // Tap video lain saat resolve berjalan = batalkan yang
+        // lama, bukan kunci semua tap (kronologi freeze user
+        // 2026-12-26 01:32: Membuka video macet, UI terkunci).
+        openingJob?.cancel()
+        val generation = ++openingGeneration
+        openingTitle = video.title
         openError = null
         failedOpenVideo = null
         currentSource = source
@@ -1691,9 +1708,16 @@ fun STubeApp() {
                 video, existing, clickAtMs, resolvedDeferred
             )
         }
-        scope.launch {
+        openingJob = scope.launch {
             try {
-                val resolved = resolvedDeferred.await()
+                // Timeout UI 25 dtk: extractor IO yang macet di
+                // jaringan jittery tidak boleh mengunci opening
+                // selamanya. Thread IO mungkin selesai belakangan,
+                // hasil basi dibuang guard generasi.
+                val resolved = withTimeout(25_000L) {
+                    resolvedDeferred.await()
+                }
+                if (generation != openingGeneration) return@launch
                 openError = null
                 // Catat ke database lokal + ambil posisi resume.
                 // IO singkat; gagal DB = resume 0, video tetap jalan.
@@ -1746,10 +1770,41 @@ fun STubeApp() {
                         )
                     }
                 }
+            } catch (e: TimeoutCancellationException) {
+                if (generation != openingGeneration) return@launch
+                pendingImpressionUrl = null
+                Log.w(
+                    "STubeExtract",
+                    "timeout membuka url=${video.url} 25dtk"
+                )
+                if (manualOrderArg == null &&
+                    currentVideo?.url == video.url
+                ) {
+                    queueGeneration++
+                    queueJob?.cancel()
+                    queueJob = null
+                    queueBuilding = false
+                }
+                currentVideo = if (previous != null &&
+                    PlayerController.state.value.url ==
+                    previous.url
+                ) previous else null
+                if (currentVideo == null) {
+                    queue = emptyList()
+                    queueDisplayCount = 0
+                }
+                failedOpenVideo = video
+                failedOpenSource = source
+                failedOpenExisting = existing
+                failedOpenPermanent = false
+                openError = "Jaringan lambat, video belum " +
+                    "terbuka dalam 25 detik. Coba lagi atau " +
+                    "pilih video lain."
             } catch (e: CancellationException) {
                 pendingImpressionUrl = null
                 throw e
             } catch (e: Exception) {
+                if (generation != openingGeneration) return@launch
                 pendingImpressionUrl = null
                 val failure = VideoOpenError.classify(e.message)
                 Log.w(
@@ -1802,9 +1857,37 @@ fun STubeApp() {
                 // feed yang mengganti seluruh daftar.
                 openError = failure.message
             } finally {
-                opening = false
+                if (generation == openingGeneration) {
+                    opening = false
+                    openingJob = null
+                }
             }
         }
+    }
+
+    fun cancelOpening() {
+        if (!opening) return
+        openingGeneration++
+        openingJob?.cancel()
+        openingJob = null
+        opening = false
+        queueGeneration++
+        queueJob?.cancel()
+        queueJob = null
+        queueBuilding = false
+        // Musik/video lama tetap jalan apa adanya; currentVideo
+        // kembali ke yang benar-benar diputar service.
+        val playingUrl = PlayerController.state.value.url
+        if (currentVideo?.url != playingUrl) {
+            currentVideo = playHistory.lastOrNull {
+                it.url == playingUrl
+            }
+            if (currentVideo == null) {
+                queue = emptyList()
+                queueDisplayCount = 0
+            }
+        }
+        Log.i("STubeExtract", "membuka video dibatalkan user")
     }
 
     fun openFromList(video: VideoItem) {
@@ -2220,11 +2303,11 @@ fun STubeApp() {
                     break
                 }
                 if (current.isPlaying) sessionSec++
-                lastKnownPositionMs = current.positionMs
+                lastKnownPositionMs = PlayerController.positionMs.value
                 if (sessionSec - persistedSec >= 5) {
                     val delta = sessionSec - persistedSec
                     persistedSec = sessionSec
-                    val position = current.positionMs
+                    val position = PlayerController.positionMs.value
                     withContext(Dispatchers.IO) {
                         LocalDb.recordProgress(url, position, delta)
                     }
@@ -2232,7 +2315,7 @@ fun STubeApp() {
             }
         } finally {
             val position = PlayerController.state.value
-                .takeIf { it.url == url }?.positionMs
+                .takeIf { it.url == url }?.let { PlayerController.positionMs.value }
                 ?: lastKnownPositionMs
             val delta = sessionSec - persistedSec
             val completed = handledCompletedUrl == url
@@ -2510,6 +2593,7 @@ fun STubeApp() {
                 playerState.mode == PlayerMode.EXPANDED,
             playerExpanded =
                 playerState.mode == PlayerMode.EXPANDED,
+            opening = opening,
             searchOpen = searchOpen,
             channelResolving = channelResolving,
             channelErrorOpen = channelError != null,
@@ -2541,6 +2625,7 @@ fun STubeApp() {
             }
             BackAction.CLOSE_PLAYER_SHEET ->
                 commentsOpen = false
+            BackAction.CANCEL_OPENING -> cancelOpening()
             BackAction.MINIMIZE_PLAYER ->
                 PlayerController.setMode(PlayerMode.MINI)
             BackAction.CLOSE_SEARCH -> searchOpen = false
@@ -3007,9 +3092,32 @@ fun STubeApp() {
                         )
                         Spacer(Modifier.width(Tokens.SpaceSm))
                         Text(
-                            "Membuka video…",
+                            if (openingTitle.isBlank()) {
+                                "Membuka video…"
+                            } else {
+                                "Membuka video…"
+                            },
                             color = Tokens.TextPrimary,
-                            fontSize = Tokens.TextBody
+                            fontSize = Tokens.TextBody,
+                            maxLines = 1
+                        )
+                        Spacer(Modifier.width(Tokens.SpaceSm))
+                        Text(
+                            "Batal",
+                            color = Tokens.Accent,
+                            fontSize = Tokens.TextBody,
+                            fontWeight = FontWeight.Bold,
+                            modifier = Modifier
+                                .clip(
+                                    RoundedCornerShape(
+                                        Tokens.RadiusPill
+                                    )
+                                )
+                                .clickable { cancelOpening() }
+                                .padding(
+                                    horizontal = Tokens.SpaceSm,
+                                    vertical = Tokens.SpaceXs
+                                )
                         )
                     }
                 }
@@ -4254,26 +4362,16 @@ fun SkeletonList(elapsedSec: Long = 0) {
     }
 }
 
-private val thumbClient = OkHttpClient()
-
 @Composable
 fun Thumbnail(url: String?, modifier: Modifier = Modifier) {
+    val context = LocalContext.current
     var bitmap by remember(url) {
         mutableStateOf<androidx.compose.ui.graphics.ImageBitmap?>(null)
     }
     LaunchedEffect(url) {
         if (url == null) return@LaunchedEffect
         bitmap = withContext(Dispatchers.IO) {
-            try {
-                thumbClient.newCall(Request.Builder().url(url).build())
-                    .execute().use { resp ->
-                        val bytes = resp.body?.bytes() ?: return@use null
-                        BitmapFactory.decodeByteArray(bytes, 0, bytes.size)
-                            ?.asImageBitmap()
-                    }
-            } catch (e: Exception) {
-                null
-            }
+            ImageCache.load(context, url)?.asImageBitmap()
         }
     }
     val bmp = bitmap
@@ -5109,8 +5207,10 @@ fun ExpandedPlayer(
         }
     }
 
+    val livePositionMs by PlayerController.positionMs
+        .collectAsState()
     val fraction = if (state.durationMs > 0) {
-        scrubFraction ?: (state.positionMs.toFloat() / state.durationMs)
+        scrubFraction ?: (livePositionMs.toFloat() / state.durationMs)
             .coerceIn(0f, 1f)
     } else {
         0f
@@ -6471,6 +6571,8 @@ fun MiniPlayer(
                 }
             }
             // Progress tipis di dasar pill; live tanpa progress palsu.
+            val miniPositionMs by PlayerController.positionMs
+                .collectAsState()
             if (!state.isLive && state.durationMs > 0) {
                 Box(
                     modifier = Modifier
@@ -6481,7 +6583,7 @@ fun MiniPlayer(
                     Box(
                         modifier = Modifier
                             .fillMaxWidth(
-                                (state.positionMs.toFloat() /
+                                (miniPositionMs.toFloat() /
                                     state.durationMs.toFloat())
                                     .coerceIn(0f, 1f)
                             )

@@ -5,6 +5,7 @@ import kotlinx.coroutines.Deferred
 import kotlinx.coroutines.delay
 import org.json.JSONArray
 import org.json.JSONObject
+import java.util.concurrent.Executors
 
 /**
  * Batas waktu pemuatan daftar (hotfix v0.8.1/v0.8.2, bug
@@ -67,6 +68,11 @@ suspend fun <T> collectPartial(
  * menampilkan daftar lama berpenanda jujur, bukan skeleton abadi.
  */
 object FeedCache {
+    // Tulis JSON di thread latar berurutan, bukan main
+    // thread (freeze UI 2026-12-26). Hasil parse di-cache
+    // memori agar load berulang tidak parse ulang.
+    private val writer = Executors.newSingleThreadExecutor()
+    private val memory = mutableMapOf<String, List<VideoItem>>()
     private const val PREFS = "stube_feed_cache"
     private const val MAX_ITEMS = 40
 
@@ -77,6 +83,19 @@ object FeedCache {
         maxItems: Int = MAX_ITEMS
     ) {
         if (videos.isEmpty()) return
+        synchronized(memory) {
+            memory[key] = videos.take(maxItems)
+        }
+        val appContext = context.applicationContext
+        writer.execute { saveNow(appContext, key, videos, maxItems) }
+    }
+
+    private fun saveNow(
+        context: Context,
+        key: String,
+        videos: List<VideoItem>,
+        maxItems: Int
+    ) {
         runCatching {
             val array = JSONArray()
             for (video in videos.take(maxItems)) {
@@ -121,7 +140,19 @@ object FeedCache {
         }
     }
 
-    fun load(context: Context, key: String): List<VideoItem> =
+    fun load(context: Context, key: String): List<VideoItem> {
+        synchronized(memory) { memory[key]?.let { return it } }
+        val loaded = loadNow(context, key)
+        if (loaded.isNotEmpty()) {
+            synchronized(memory) { memory[key] = loaded }
+        }
+        return loaded
+    }
+
+    private fun loadNow(
+        context: Context,
+        key: String
+    ): List<VideoItem> =
         runCatching {
             val raw = context
                 .getSharedPreferences(PREFS, Context.MODE_PRIVATE)
@@ -166,6 +197,15 @@ object FeedCache {
             context, key + "#pool", state.pool,
             maxItems = FeedVariantLimits.POOL_SIZE
         )
+        val appContext = context.applicationContext
+        writer.execute { saveVariantNow(appContext, key, state) }
+    }
+
+    private fun saveVariantNow(
+        context: Context,
+        key: String,
+        state: FeedVariantState
+    ) {
         runCatching {
             val ages = JSONObject()
             for ((id, age) in state.shownAges) ages.put(id, age)

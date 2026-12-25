@@ -15,6 +15,7 @@ enum class BackAction {
     CLOSE_DIALOG_OR_SHEET,
     EXIT_FULLSCREEN,
     CLOSE_PLAYER_SHEET,
+    CANCEL_OPENING,
     MINIMIZE_PLAYER,
     CLOSE_SEARCH,
     CANCEL_CHANNEL_RESOLVING,
@@ -33,6 +34,7 @@ data class BackState(
     val fullscreen: Boolean = false,
     val playerSheetOpen: Boolean = false,
     val playerExpanded: Boolean = false,
+    val opening: Boolean = false,
     val searchOpen: Boolean = false,
     val channelResolving: Boolean = false,
     val channelErrorOpen: Boolean = false,
@@ -50,6 +52,7 @@ object BackPolicy {
         state.dialogOpen -> BackAction.CLOSE_DIALOG_OR_SHEET
         state.fullscreen -> BackAction.EXIT_FULLSCREEN
         state.playerSheetOpen -> BackAction.CLOSE_PLAYER_SHEET
+        state.opening -> BackAction.CANCEL_OPENING
         state.playerExpanded -> BackAction.MINIMIZE_PLAYER
         state.searchOpen -> BackAction.CLOSE_SEARCH
         state.channelResolving ->
