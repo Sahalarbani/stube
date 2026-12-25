@@ -1108,3 +1108,42 @@
   tanpa mengganggu related, ketuk sheet semua, scroll
   pagination, back tutup sheet bukan minimize, komentar
   mati pesan jujur.
+
+- v0.16.0 IMMERSIVE + GESTURE PLAYER (screenshot user
+  2026-12-25: status bar tidak hilang di fullscreen).
+  Akar terverifikasi code: fullscreen lama hanya ganti
+  orientasi (LaunchedEffect requestedOrientation) +
+  layout weight/statusBarsPadding dilewati; tidak ada
+  WindowInsetsController/systemUiVisibility di seluruh
+  code, jadi system bars tidak pernah disembunyikan.
+  Sekarang applyImmersive satu jalur: fullscreen +
+  expanded + tanpa dialog/sheet = hide systemBars
+  (status+nav) BEHAVIOR_SHOW_TRANSIENT_BARS_BY_SWIPE +
+  cutout SHORT_EDGES; keluar/back/minimize/stop/dialog
+  kualitas-update-pengaturan = show lagi; onResume
+  terapkan ulang; dispose komposisi show. Edge-to-edge
+  setDecorFitsSystemWindows(false) di onCreate, padding
+  inset Compose yang menjaga jarak non-fullscreen.
+  Gesture satu detector transform di kotak video
+  (PlayerGestures.kt murni + PlayerGesturesTest 7):
+  pinch zoom 1-4x focal centroid + pan dibatasi tepi,
+  pinch balik <=1,05 snap reset, indikator glass
+  "Zoom N%"; geser vertikal kiri 30% kecerahan jendela
+  aplikasi (bukan Settings.System, min 2% anti layar
+  hitam, nilai asli dipulihkan saat player ditinggal),
+  kanan 30% volume STREAM_MUSIC tanpa panel sistem,
+  indikator glass persen+track hilang 900ms; tengah
+  pan saat zoom, non-fullscreen geser turun melewati
+  ambang = miniplayer langsung. Konflik dijaga: tap/
+  double-tap seek detector terpisah tetap, drag
+  horizontal diabaikan gesture ini, seek bar + tombol
+  anak overlay mengonsumsi sentuhannya sendiri, zoom
+  hanya permukaan video (kontrol normal), reset zoom
+  per video baru. Geser turun dari tepi kiri/kanan kini
+  kecerahan/volume, bukan miniplayer (tengah tetap).
+  Reviewer roxmax DICABUT user 2026-12-24 permanen:
+  tidak kirim review, branch CI langsung. Phone-proof
+  BELUM: bar hilang fullscreen + swipe tepi sesaat,
+  back/dialog bar kembali, pinch zoom/pan/reset,
+  volume/kecerahan + indikator, double-tap seek +
+  seek bar + swipe turun tengah tidak regresi.

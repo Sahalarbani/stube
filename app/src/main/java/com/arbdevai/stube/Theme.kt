@@ -84,6 +84,9 @@ object Tokens {
     val SeekThumbSize = 12.dp
     val SeekTrackHeight = 3.dp
     val SwipeDownThreshold = 72.dp
+    // Indikator gesture player (zoom/volume/kecerahan).
+    val GestureIndicatorWidth = 168.dp
+    val GestureTrackHeight = 4.dp
     // Halaman channel B: banner kecil + avatar besar tumpang.
     val ChannelBannerHeight = 104.dp
     val ChannelAvatarSize = 84.dp

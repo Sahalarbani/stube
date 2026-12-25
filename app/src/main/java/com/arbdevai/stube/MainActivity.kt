@@ -5,8 +5,11 @@ import android.content.Context
 import android.content.Intent
 import android.content.pm.ActivityInfo
 import android.graphics.BitmapFactory
+import android.media.AudioManager
 import android.os.Bundle
+import android.provider.Settings
 import android.util.Log
+import android.view.WindowManager
 import androidx.activity.ComponentActivity
 import androidx.activity.compose.BackHandler
 import androidx.activity.compose.setContent
@@ -24,6 +27,7 @@ import androidx.compose.foundation.gestures.detectDragGestures
 import androidx.compose.foundation.gestures.detectHorizontalDragGestures
 import androidx.compose.foundation.gestures.detectVerticalDragGestures
 import androidx.compose.foundation.gestures.detectTapGestures
+import androidx.compose.foundation.gestures.detectTransformGestures
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
@@ -50,6 +54,7 @@ import androidx.compose.foundation.lazy.rememberLazyListState
 import androidx.compose.foundation.lazy.LazyRow
 import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.shape.CircleShape
+import androidx.compose.foundation.shape.RectangleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.text.BasicTextField
 import androidx.compose.foundation.text.KeyboardActions
@@ -86,8 +91,12 @@ import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.rememberUpdatedState
 import androidx.compose.runtime.setValue
+import androidx.core.view.WindowCompat
+import androidx.core.view.WindowInsetsCompat
+import androidx.core.view.WindowInsetsControllerCompat
 import androidx.lifecycle.DefaultLifecycleObserver
 import androidx.lifecycle.LifecycleOwner
+import androidx.lifecycle.compose.LocalLifecycleOwner
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
@@ -132,9 +141,53 @@ import kotlinx.coroutines.withTimeoutOrNull
 import okhttp3.OkHttpClient
 import okhttp3.Request
 
+/**
+ * Sembunyi/tampil status bar + navigation bar (v0.16.0).
+ * Akar bug screenshot user 2026-12-25: fullscreen lama hanya
+ * mengganti orientasi + layout, tidak pernah menyentuh
+ * system bars, jadi status bar tetap tampil di atas video.
+ * Sekarang satu jalur ini dipakai semua transisi: masuk
+ * fullscreen = sembunyi (swipe tepi = tampil sesaat lalu
+ * hilang sendiri, perilaku YouTube), keluar/back/dialog/
+ * minimize = tampil lagi. Cutout ikut dipakai saat
+ * immersive agar video tidak menyisakan strip hitam.
+ */
+private fun applyImmersive(activity: Activity, immersive: Boolean) {
+    val window = activity.window
+    val controller =
+        WindowCompat.getInsetsController(window, window.decorView)
+    if (immersive) {
+        controller.systemBarsBehavior =
+            WindowInsetsControllerCompat
+                .BEHAVIOR_SHOW_TRANSIENT_BARS_BY_SWIPE
+        controller.hide(WindowInsetsCompat.Type.systemBars())
+    } else {
+        controller.show(WindowInsetsCompat.Type.systemBars())
+    }
+    val attrs = window.attributes
+    val cutout = if (immersive) {
+        WindowManager.LayoutParams
+            .LAYOUT_IN_DISPLAY_CUTOUT_MODE_SHORT_EDGES
+    } else {
+        WindowManager.LayoutParams
+            .LAYOUT_IN_DISPLAY_CUTOUT_MODE_DEFAULT
+    }
+    if (attrs.layoutInDisplayCutoutMode != cutout) {
+        attrs.layoutInDisplayCutoutMode = cutout
+        window.attributes = attrs
+    }
+    Log.i("STubePlayer", "immersive=$immersive")
+}
+
 class MainActivity : ComponentActivity() {
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
+        // Edge-to-edge: konten menggambar di bawah status/nav
+        // bar, padding inset di Compose yang menjaga jarak
+        // (statusBarsPadding/navigationBarsPadding). Tanpa ini
+        // menyembunyikan bar di fullscreen menyisakan strip
+        // kosong; dengan ini video benar-benar memenuhi layar.
+        WindowCompat.setDecorFitsSystemWindows(window, false)
         // Database lokal perilaku (sumber kebenaran Beranda personal).
         LocalDb.init(this)
         // Izin notifikasi (Android 13+): panel media/notifikasi
@@ -480,6 +533,10 @@ fun STubeApp() {
     // back (BackPolicy.playerSheetOpen) sungguhan terisi,
     // bukan sheet komponen yang menebak back sendiri.
     var commentsOpen by remember { mutableStateOf(false) }
+    // Sheet kualitas di ExpandedPlayer: di-hoist agar
+    // immersive fullscreen lepas (bar tampil) saat dialog
+    // terbuka, bukan sheet melayang di atas layar tanpa bar.
+    var playerSettingsOpen by remember { mutableStateOf(false) }
     var category by remember { mutableStateOf(Categories.first()) }
     // Sesi aplikasi ini: minat sesaat dipisah dari profil jangka
     // panjang. Sumber daftar/putar dicatat sebagai sinyal selera.
@@ -2095,6 +2152,49 @@ fun STubeApp() {
             }
     }
 
+    // Immersive hanya saat fullscreen + player expanded +
+    // tidak ada dialog/sheet: keluar fullscreen, back,
+    // minimize/stop (mode berubah), atau dialog terbuka
+    // semuanya mengembalikan status+nav bar lewat satu
+    // boolean ini. Dialog komponen (update/pengaturan/
+    // kualitas) tidak boleh tampil di layar tanpa bar.
+    val immersive = fullscreen &&
+        playerState.mode == PlayerMode.EXPANDED &&
+        !playerSettingsOpen && !commentsOpen &&
+        !settingsOpen && update == null &&
+        updateCheckStatus == null &&
+        !(tab != AppTab.BERANDA && error != null)
+    val immersiveNow by rememberUpdatedState(immersive)
+    LaunchedEffect(immersive) {
+        (context as? Activity)?.let { applyImmersive(it, immersive) }
+    }
+    // Kembali dari latar/chooser: sistem bisa menampilkan
+    // bar lagi; terapkan ulang keadaan immersive terkini.
+    val lifecycleOwner = LocalLifecycleOwner.current
+    DisposableEffect(lifecycleOwner) {
+        val observer = object : DefaultLifecycleObserver {
+            override fun onResume(owner: LifecycleOwner) {
+                (context as? Activity)?.let {
+                    applyImmersive(it, immersiveNow)
+                }
+            }
+        }
+        lifecycleOwner.lifecycle.addObserver(observer)
+        onDispose {
+            lifecycleOwner.lifecycle.removeObserver(observer)
+            // Komposisi pergi (activity mati/recreate): jangan
+            // tinggalkan jendela tanpa system bars.
+            (context as? Activity)?.let { applyImmersive(it, false) }
+        }
+    }
+    // Sheet kualitas tidak boleh nyangkut true sesudah
+    // player minimize/fullscreen lepas (immersive terkunci).
+    LaunchedEffect(playerState.mode, fullscreen) {
+        if (playerState.mode != PlayerMode.EXPANDED) {
+            playerSettingsOpen = false
+        }
+    }
+
     val backAction = BackPolicy.decide(
         BackState(
             dialogOpen = settingsOpen || update != null ||
@@ -2832,6 +2932,7 @@ fun STubeApp() {
                 },
                 commentsOpen = commentsOpen,
                 onCommentsOpenChange = { commentsOpen = it },
+                onSettingsOpenChange = { playerSettingsOpen = it },
                 onMinimize = { PlayerController.setMode(PlayerMode.MINI) },
                 onBackground = {
                     PlayerController.setMode(PlayerMode.MINI)
@@ -4408,11 +4509,11 @@ fun ExpandedPlayer(
     onToggleFullscreen: () -> Unit,
     commentsOpen: Boolean = false,
     onCommentsOpenChange: (Boolean) -> Unit = {},
+    onSettingsOpenChange: (Boolean) -> Unit = {},
     onMinimize: () -> Unit,
     onBackground: () -> Unit
 ) {
     val context = LocalContext.current
-    val density = LocalDensity.current
     var showControls by remember { mutableStateOf(true) }
     var showSettings by remember { mutableStateOf(false) }
     // Posisi saat seek bar digeser: pratinjau waktu tampil, seek
@@ -4421,6 +4522,52 @@ fun ExpandedPlayer(
     // Indikator double-tap: -1 kiri, +1 kanan, 0 tidak tampil.
     var seekIndicator by remember { mutableStateOf(0) }
     var dragDownPx by remember { mutableStateOf(0f) }
+    // Gesture v0.16.0 (PlayerGestures murni): pinch zoom +
+    // pan, geser vertikal kiri kecerahan, kanan volume,
+    // tengah geser turun miniplayer / pan saat zoom.
+    // Indikator glass: label + persen + track.
+    var videoScale by remember { mutableStateOf(1f) }
+    var videoPanX by remember { mutableStateOf(0f) }
+    var videoPanY by remember { mutableStateOf(0f) }
+    var gestureIndicator by remember {
+        mutableStateOf<Pair<String, Float>?>(null)
+    }
+    var gestureTick by remember { mutableStateOf(0) }
+    var volumeLevel by remember { mutableStateOf<Float?>(null) }
+    var brightnessLevel by remember { mutableStateOf<Float?>(null) }
+    // Mode gesture berjalan; direset sesudah jari diam
+    // (detector transform tidak memberi callback selesai).
+    var gestureMode by remember { mutableStateOf("") }
+    // Kecerahan jendela asli sebelum gesture pertama,
+    // dipulihkan saat player ditinggal agar aplikasi lain
+    // di STube tidak ikut redup/terang.
+    var originalBrightness by remember {
+        mutableStateOf<Float?>(null)
+    }
+    LaunchedEffect(showSettings) {
+        onSettingsOpenChange(showSettings)
+    }
+    // Indikator hilang + mode reset sesudah gesture berhenti.
+    LaunchedEffect(gestureTick) {
+        if (gestureTick > 0) {
+            delay(900)
+            gestureIndicator = null
+            gestureMode = ""
+            if (dragDownPx > 0f) dragDownPx = 0f
+        }
+    }
+    DisposableEffect(Unit) {
+        onDispose {
+            val activity = context as? Activity
+            val original = originalBrightness
+            if (activity != null && original != null) {
+                val attrs = activity.window.attributes
+                attrs.screenBrightness = original
+                activity.window.attributes = attrs
+            }
+            onSettingsOpenChange(false)
+        }
+    }
 
     // Kontrol hilang sendiri saat memutar; tetap tampil saat
     // pause/buffering/error/ended/scrub agar user tidak kehilangan
@@ -4442,8 +4589,14 @@ fun ExpandedPlayer(
             seekIndicator = 0
         }
     }
-    // Video baru: kontrol tampil lagi.
-    LaunchedEffect(state.url) { showControls = true }
+    // Video baru: kontrol tampil lagi, zoom kembali normal
+    // (zoom video lama tidak boleh menimpa video berikutnya).
+    LaunchedEffect(state.url) {
+        showControls = true
+        videoScale = 1f
+        videoPanX = 0f
+        videoPanY = 0f
+    }
 
     // Komentar Rilis D: kartu preview + sheet. Fetch halaman
     // pertama di latar 1,5 dtk sesudah video tampil (preview
@@ -4561,6 +4714,67 @@ fun ExpandedPlayer(
     }
     val shownPositionMs = (fraction * state.durationMs).toLong()
 
+    // --- Adapter gesture: volume stream musik + kecerahan
+    // jendela aplikasi saja (bukan Settings.System, tanpa
+    // izin khusus). Nilai awal dibaca ulang tiap gesture
+    // baru agar tombol volume fisik tidak ditimpa nilai basi.
+    fun readVolumeLevel(): Float {
+        val audio = context.getSystemService(
+            Context.AUDIO_SERVICE
+        ) as? AudioManager ?: return volumeLevel ?: 0.5f
+        return PlayerGestures.volumeFraction(
+            audio.getStreamVolume(AudioManager.STREAM_MUSIC),
+            audio.getStreamMinVolume(AudioManager.STREAM_MUSIC),
+            audio.getStreamMaxVolume(AudioManager.STREAM_MUSIC)
+        )
+    }
+    fun applyVolumeLevel(level: Float) {
+        val audio = context.getSystemService(
+            Context.AUDIO_SERVICE
+        ) as? AudioManager ?: return
+        val index = PlayerGestures.volumeIndex(
+            level,
+            audio.getStreamMinVolume(AudioManager.STREAM_MUSIC),
+            audio.getStreamMaxVolume(AudioManager.STREAM_MUSIC)
+        )
+        // Tanpa FLAG_SHOW_UI: indikator glass sendiri yang
+        // tampil, bukan panel volume sistem menimpa video.
+        audio.setStreamVolume(AudioManager.STREAM_MUSIC, index, 0)
+        volumeLevel = PlayerGestures.volumeFraction(
+            index,
+            audio.getStreamMinVolume(AudioManager.STREAM_MUSIC),
+            audio.getStreamMaxVolume(AudioManager.STREAM_MUSIC)
+        )
+    }
+    fun readBrightnessLevel(): Float {
+        brightnessLevel?.let { return it }
+        val activity = context as? Activity
+        val windowLevel = activity?.window?.attributes
+            ?.screenBrightness ?: -1f
+        if (windowLevel >= 0f) return windowLevel.coerceIn(0f, 1f)
+        val system = try {
+            Settings.System.getInt(
+                context.contentResolver,
+                Settings.System.SCREEN_BRIGHTNESS
+            ) / 255f
+        } catch (e: Exception) {
+            0.5f
+        }
+        return system.coerceIn(0f, 1f)
+    }
+    fun applyBrightnessLevel(level: Float) {
+        val activity = context as? Activity ?: return
+        if (originalBrightness == null) {
+            originalBrightness =
+                activity.window.attributes.screenBrightness
+        }
+        val clamped = PlayerGestures.clampBrightness(level)
+        val attrs = activity.window.attributes
+        attrs.screenBrightness = clamped
+        activity.window.attributes = attrs
+        brightnessLevel = clamped
+    }
+
     Column(
         modifier = Modifier
             .fillMaxSize()
@@ -4608,30 +4822,157 @@ fun ExpandedPlayer(
                         }
                     )
                 }
+                // Satu detector transform untuk semua drag:
+                // pinch = zoom+pan focal, 1 jari vertikal kiri
+                // = kecerahan, kanan = volume, tengah = pan
+                // saat zoom / geser turun miniplayer (non-
+                // fullscreen). Tap/double-tap seek detector
+                // terpisah di atas; seek bar + tombol anak
+                // mengonsumsi sentuhannya sendiri lebih dulu.
                 .pointerInput(fullscreen) {
-                    if (!fullscreen) {
-                        detectVerticalDragGestures(
-                            onDragEnd = {
-                                if (dragDownPx > with(density) {
-                                        Tokens.SwipeDownThreshold.toPx()
-                                    }
-                                ) {
-                                    onMinimize()
-                                }
-                                dragDownPx = 0f
-                            },
-                            onDragCancel = { dragDownPx = 0f }
-                        ) { change, dragAmount ->
-                            if (dragAmount > 0 || dragDownPx > 0) {
-                                change.consume()
-                                dragDownPx =
-                                    (dragDownPx + dragAmount).coerceAtLeast(0f)
+                    detectTransformGestures { centroid, pan, zoom, _ ->
+                        gestureTick++
+                        val width = size.width.toFloat()
+                            .coerceAtLeast(1f)
+                        val height = size.height.toFloat()
+                            .coerceAtLeast(1f)
+                        if (kotlin.math.abs(zoom - 1f) > 0.001f) {
+                            gestureMode = "zoom"
+                            val oldScale = videoScale
+                            val newScale =
+                                PlayerGestures.zoomAfterPinch(
+                                    oldScale, zoom
+                                )
+                            val (nextX, nextY) = PlayerGestures
+                                .translationAfterTransform(
+                                    translationX = videoPanX,
+                                    translationY = videoPanY,
+                                    centroidX = centroid.x,
+                                    centroidY = centroid.y,
+                                    centerX = width / 2f,
+                                    centerY = height / 2f,
+                                    oldScale = oldScale,
+                                    newScale = newScale,
+                                    panX = pan.x,
+                                    panY = pan.y,
+                                    widthPx = width,
+                                    heightPx = height
+                                )
+                            videoScale = newScale
+                            videoPanX = nextX
+                            videoPanY = nextY
+                            gestureIndicator =
+                                "Zoom ${kotlin.math.round(
+                                    newScale * 100f
+                                ).toInt()}%" to
+                                    ((newScale - 1f) /
+                                        (PlayerGestures.MAX_ZOOM - 1f))
+                            return@detectTransformGestures
+                        }
+                        if (gestureMode.isEmpty() ||
+                            gestureMode == "zoom"
+                        ) {
+                            // Drag horizontal bukan gesture kita
+                            // (seek bar menangani areanya sendiri).
+                            if (kotlin.math.abs(pan.x) >
+                                kotlin.math.abs(pan.y) * 1.5f &&
+                                videoScale <= 1.01f
+                            ) {
+                                gestureMode = "ignore"
+                                return@detectTransformGestures
                             }
+                            gestureMode = when (
+                                PlayerGestures.zoneFor(
+                                    centroid.x / width
+                                )
+                            ) {
+                                GestureZone.BRIGHTNESS -> {
+                                    brightnessLevel =
+                                        readBrightnessLevel()
+                                    "brightness"
+                                }
+                                GestureZone.VOLUME -> {
+                                    volumeLevel = readVolumeLevel()
+                                    "volume"
+                                }
+                                GestureZone.CENTER -> "center"
+                            }
+                        }
+                        when (gestureMode) {
+                            "brightness" -> {
+                                val level = PlayerGestures
+                                    .levelAfterDrag(
+                                        brightnessLevel
+                                            ?: readBrightnessLevel(),
+                                        pan.y, height
+                                    )
+                                applyBrightnessLevel(level)
+                                val shown = brightnessLevel ?: level
+                                gestureIndicator =
+                                    "Kecerahan " +
+                                        "${PlayerGestures
+                                            .percent(shown)}%" to shown
+                            }
+                            "volume" -> {
+                                val level = PlayerGestures
+                                    .levelAfterDrag(
+                                        volumeLevel
+                                            ?: readVolumeLevel(),
+                                        pan.y, height
+                                    )
+                                applyVolumeLevel(level)
+                                val shown = volumeLevel ?: level
+                                gestureIndicator =
+                                    "Volume " +
+                                        "${PlayerGestures
+                                            .percent(shown)}%" to shown
+                            }
+                            "center" -> {
+                                if (videoScale > 1.01f) {
+                                    val (nextX, nextY) =
+                                        PlayerGestures.clampPan(
+                                            videoPanX + pan.x,
+                                            videoPanY + pan.y,
+                                            videoScale, width, height
+                                        )
+                                    videoPanX = nextX
+                                    videoPanY = nextY
+                                } else if (!fullscreen) {
+                                    dragDownPx = (dragDownPx + pan.y)
+                                        .coerceAtLeast(0f)
+                                    if (dragDownPx >
+                                        Tokens.SwipeDownThreshold
+                                            .toPx()
+                                    ) {
+                                        dragDownPx = 0f
+                                        gestureMode = "ignore"
+                                        onMinimize()
+                                    }
+                                }
+                            }
+                            else -> Unit
                         }
                     }
                 }
         ) {
-            PlayerSurface(Modifier.fillMaxSize())
+            // Permukaan video saja yang di-zoom/pan; kontrol
+            // overlay tetap ukuran normal di atasnya.
+            Box(
+                modifier = Modifier
+                    .fillMaxSize()
+                    .clip(RectangleShape)
+            ) {
+                PlayerSurface(
+                    Modifier
+                        .fillMaxSize()
+                        .graphicsLayer {
+                            scaleX = videoScale
+                            scaleY = videoScale
+                            translationX = videoPanX
+                            translationY = videoPanY
+                        }
+                )
+            }
 
             if (seekIndicator != 0) {
                 Box(
@@ -4657,6 +4998,68 @@ fun ExpandedPlayer(
                         fontSize = Tokens.TextMeta,
                         fontWeight = FontWeight.Bold
                     )
+                }
+            }
+
+            // Indikator gesture glass netral: ikon + label
+            // persen + track merah, hilang sendiri 900ms
+            // sesudah gesture berhenti.
+            gestureIndicator?.let { (label, level) ->
+                Column(
+                    modifier = Modifier
+                        .align(Alignment.Center)
+                        .width(Tokens.GestureIndicatorWidth)
+                        .clip(RoundedCornerShape(Tokens.RadiusCard))
+                        .background(Tokens.GlassFillStrong)
+                        .border(
+                            Tokens.BorderWidth,
+                            Tokens.GlassBorder,
+                            RoundedCornerShape(Tokens.RadiusCard)
+                        )
+                        .padding(Tokens.SpaceMd),
+                    horizontalAlignment = Alignment.CenterHorizontally
+                ) {
+                    Icon(
+                        painterResource(
+                            when {
+                                label.startsWith("Volume") ->
+                                    R.drawable.ic_volume
+                                label.startsWith("Kecerahan") ->
+                                    R.drawable.ic_brightness
+                                else -> R.drawable.ic_zoom
+                            }
+                        ),
+                        contentDescription = label,
+                        tint = Color.White,
+                        modifier = Modifier.size(Tokens.IconSize)
+                    )
+                    Spacer(Modifier.height(Tokens.SpaceSm))
+                    Text(
+                        label,
+                        color = Color.White,
+                        fontSize = Tokens.TextMeta,
+                        fontWeight = FontWeight.Bold
+                    )
+                    Spacer(Modifier.height(Tokens.SpaceSm))
+                    Box(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .height(Tokens.GestureTrackHeight)
+                            .clip(RoundedCornerShape(Tokens.RadiusPill))
+                            .background(Tokens.TrackInactive)
+                    ) {
+                        Box(
+                            modifier = Modifier
+                                .fillMaxWidth(level.coerceIn(0f, 1f))
+                                .fillMaxHeight()
+                                .clip(
+                                    RoundedCornerShape(
+                                        Tokens.RadiusPill
+                                    )
+                                )
+                                .background(Tokens.Accent)
+                        )
+                    }
                 }
             }
 
