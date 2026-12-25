@@ -1305,3 +1305,28 @@
   DownloadChunks.plan + digest ter-unit-test. Phone-proof
   BELUM: update dari v0.18.1 speed tampil, batal lalu
   lanjut resume, speed dibanding sebelumnya.
+
+- v0.18.3 OVERLAY ERROR FREEZE LAGI (bukti HP 2026-12-26
+  02:18 screenshot + log DevMCP: v0.18.2 terpasang 02:17:40,
+  UNPLAYABLE Lvr7BPOeySM 02:18:05, tombol Tutup/Putar lewat
+  web TER-LOG tertekan berulang 02:18:07-02:18:32 dan
+  playWhenReady toggle tiap klik web, tapi overlay tidak
+  hilang, fallback web tidak pernah buka (log fallback web
+  buka kosong), user force-stop 02:18:37. Log: STubeApp
+  method exceeds compiler instruction limit 16594 = root
+  monolit tidak ter-JIT). Akar: openError dibaca root
+  (immersive/BackPolicy/parameter ExpandedPlayer/overlay),
+  klik menginvalidasi seluruh root, gambar baru tidak
+  selesai. Perbaikan: OpenErrorState holder terpisah di
+  OpenErrorOverlay.kt, root hanya menulis tidak membaca;
+  overlay+fallback web composable kecil zIndex 10/11 di
+  atas miniplayer (sentuh tidak tembus), BackHandler
+  sendiri terdaftar sesudah handler utama. Putar lewat web
+  TIDAK toggle musik: PlayerController.pauseIfPlaying
+  eksplisit hanya sesudah onPageFinished pertama web
+  (onPageReady sekali, AtomicBoolean); web gagal/lambat
+  musik tetap jalan. Banner ExpandedPlayer membaca holder
+  langsung. Phone-proof BELUM: kartun gagal Tutup langsung
+  hilang, Putar lewat web halaman tampil musik pause
+  sekali, klik berulang tidak toggle, back/scrim tutup,
+  miniplayer tidak kena sentuh di balik overlay.

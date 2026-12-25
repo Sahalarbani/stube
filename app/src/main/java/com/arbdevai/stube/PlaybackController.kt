@@ -923,6 +923,25 @@ object PlayerController {
         }
     }
 
+    /**
+     * Pause eksplisit, BUKAN toggle: fallback web hanya
+     * mematikan musik native sesudah halaman web tampil,
+     * klik berulang tidak membalik play/pause (bukti HP
+     * 2026-12-26 02:18 toggle tiap klik Putar lewat web).
+     */
+    fun pauseIfPlaying() {
+        val connected = controller
+        val playing = connected?.playWhenReady
+            ?: desiredPlayWhenReady
+            ?: _state.value.isPlaying
+        if (!playing) return
+        desiredPlayWhenReady = false
+        if (connected != null) {
+            desiredPlayWhenReady = null
+            connected.playWhenReady = false
+        }
+    }
+
     fun togglePlayPause() {
         if (_state.value.ended) {
             replay()
