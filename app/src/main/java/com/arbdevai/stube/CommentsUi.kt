@@ -691,5 +691,3 @@ fun CommentsSheet(
         }
     }
 }
-
-@OptIn(ExperimentalMaterial3Api::class)
